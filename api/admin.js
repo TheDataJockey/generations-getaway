@@ -548,7 +548,13 @@ async function handleGuests(req, res, token) {
           });
         }
       }
-      const emailPatch = isDeliverableGuestEmail(body.email)
+      // A real address replaces theirs. The shared Airbnb inbox (any
+      // airbnb* address at generationsgetawayfl.com or the misspelled
+      // generationsgetwawayfl.com) is cleared to null, even if the
+      // browser sent it. A blank field leaves the stored email alone.
+      const emailPatch = isPlaceholderGuestEmail(body.email)
+        ? { email: null }
+        : isDeliverableGuestEmail(body.email)
         ? { email: body.email }
         : {};
       await supabase.from('guests').update({
