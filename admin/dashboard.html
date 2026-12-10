@@ -1108,17 +1108,17 @@
             <div class="form-row" style="margin-bottom:1.2rem;">
               <div class="form-group">
                 <label for="abFirstName">First Name *</label>
-                <input type="text" id="abFirstName" class="form-control"/>
+                <input type="text" id="abFirstName" class="form-control" autocomplete="off"/>
               </div>
               <div class="form-group">
                 <label for="abLastName">Last Name *</label>
-                <input type="text" id="abLastName" class="form-control"/>
+                <input type="text" id="abLastName" class="form-control" autocomplete="off"/>
               </div>
             </div>
             <div class="form-row">
               <div class="form-group">
                 <label for="abEmail">Email *</label>
-                <input type="email" id="abEmail" class="form-control"/>
+                <input type="email" id="abEmail" class="form-control" autocomplete="off"/>
                 <p id="abEmailNote" hidden style="margin-top:0.35rem;font-size:0.68rem;color:var(--muted);line-height:1.6;">
                   Optional for Airbnb. Leave it blank if you do not have the guest's own address.
                   The shared inbox is not saved, is not emailed, and does not become one shared portal login.
@@ -1126,7 +1126,7 @@
               </div>
               <div class="form-group">
                 <label for="abPhone">Phone</label>
-                <input type="tel" id="abPhone" class="form-control"/>
+                <input type="tel" id="abPhone" class="form-control" autocomplete="off"/>
               </div>
             </div>
           </div>
@@ -1134,7 +1134,7 @@
           <div class="form-group" style="max-width:220px;margin-bottom:1.8rem;">
             <label for="abDoorPin">Door PIN Code</label>
             <input type="text" id="abDoorPin" class="form-control" maxlength="8"
-                   inputmode="numeric" placeholder="4 digits"
+                   inputmode="numeric" placeholder="4 digits" autocomplete="off"
                    style="letter-spacing:0.18em;"/>
             <p style="margin-top:0.35rem;font-size:0.68rem;color:var(--muted);line-height:1.6;">
               The Yale keypad code. It belongs to the guest, so changing it here
@@ -1573,6 +1573,9 @@
 </div>
 
   <script type="module">
+    // One shared placeholder-email rule for the browser and the API.
+    import { isPlaceholderGuestEmail } from '/js/airbnb-placeholder.js';
+
     /**
      * Admin Dashboard — Main Controller
      * ====================================
@@ -1723,8 +1726,11 @@
                     `${h(g.customer_number || '')} ${h(g.first_name || '')} ${h(g.last_name || '')} — ${h(g.email || 'no email')}` +
                     `</option>`).join('');
 
-      abSetMode('returning');
-      abApplySource();
+      // Every visit starts as a blank booking. The page markup stays in
+      // the DOM while other admin pages are shown, so without this the
+      // previous booking's name, email, door PIN and dates were still
+      // filled in the next time Add Booking opened.
+      abReset();
     };
 
     function abIsAirbnb() {
@@ -1891,7 +1897,7 @@
         if (abIsAirbnb()) {
           const chosen = document.getElementById('abGuestId').selectedOptions[0];
           const chosenEmail = (chosen?.dataset.email || '').trim().toLowerCase();
-          if (chosenEmail === 'airbnb@generationsgetawayfl.com') {
+          if (isPlaceholderGuestEmail(chosenEmail)) {
             msg.style.color = '#EF9A9A';
             msg.textContent = 'That guest uses the shared Airbnb address. Enter them as a new guest and leave email blank.';
             return;
@@ -1922,6 +1928,7 @@
         if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
         msg.style.color = '#81C784';
         msg.textContent = 'Booking created.';
+        abReset({ keepMessage: true });
         setTimeout(() => { showPage('bookings'); }, 700);
       } catch (err) {
         msg.style.color = '#EF9A9A';
@@ -1931,15 +1938,24 @@
       }
     }
 
-    function abReset() {
+    /* Back to a blank Add Booking with its defaults: Returning Guest
+       tab, Direct source, 2 guests, no deposit, nothing priced.
+       Used by the Clear button, by every open of the page, and right
+       after a booking is saved. Edit Booking is a separate modal and
+       is not touched. */
+    function abReset({ keepMessage = false } = {}) {
+      clearTimeout(abDebounce);
       ['abFirstName','abLastName','abEmail','abPhone','abDoorPin',
        'abCheckIn','abCheckOut','abNightly'].forEach(id => {
         const el = document.getElementById(id); if (el) el.value = '';
       });
       document.getElementById('abGuestId').value = '';
+      document.getElementById('abNumGuests').value = '2';
       document.getElementById('abSource').value = 'direct';
-      document.getElementById('abMsg').textContent = '';
+      document.getElementById('abDeposit').value = 'none';
+      if (!keepMessage) document.getElementById('abMsg').textContent = '';
       abPricing = null;
+      abSetMode('returning');
       abApplySource();
     }
 
@@ -3487,7 +3503,7 @@
               { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         const name = [data.guest_first, data.guest_last].filter(Boolean).join(' ') || '—';
         const airbnbStay = isAirbnbChannel(data);
-        const guestCanEmail = !!(data.guest_email && data.guest_email.toLowerCase() !== 'airbnb@generationsgetawayfl.com');
+        const guestCanEmail = !!(data.guest_email && !isPlaceholderGuestEmail(data.guest_email));
         document.getElementById('bookingModalBody').innerHTML = `
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:1.2rem;">
             <div class="form-group"><label>Guest</label>

@@ -88,3 +88,41 @@ test('the placeholder is rejected off an Airbnb booking and never becomes a gues
   assert.equal(typeof rejected.error, 'string');
   assert.equal(resolveGuestEmail('', { airbnbChannel: false }).error, 'A valid email is required.');
 });
+
+test('every airbnb* address at the real or misspelled domain is a placeholder', () => {
+  for (const addr of [
+    'airbnb@generationsgetawayfl.com',
+    'airbnb@generationsgetwawayfl.com',
+    'airbnbguest@generationsgetwawayfl.com',
+    'airbnbguest@generationsgetawayfl.com',
+    '  AirbnbGuest@GenerationsGetWawayFL.com  ',
+    'airbnb-reservations@generationsgetawayfl.com',
+  ]) {
+    assert.equal(isPlaceholderGuestEmail(addr), true, addr);
+    assert.equal(isDeliverableGuestEmail(addr), false, addr);
+    assert.deepEqual(resolveGuestEmail(addr, { airbnbChannel: true }), {
+      email: null, omitted: true, placeholder: true,
+    }, addr);
+    assert.equal(typeof resolveGuestEmail(addr, { airbnbChannel: false }).error, 'string', addr);
+  }
+});
+
+test('real guest addresses are not placeholders', () => {
+  for (const addr of [
+    'jordan@example.com',
+    'gwendolyn@generationsgetwawayfl.com',
+    'airbnb@gmail.com',
+    'notairbnb@generationsgetawayfl.com',
+    'airbnbgenerationsgetwawayfl.com',
+    '',
+    null,
+  ]) {
+    assert.equal(isPlaceholderGuestEmail(addr), false, String(addr));
+  }
+  assert.equal(isDeliverableGuestEmail('jordan@example.com'), true);
+});
+
+test('the browser and the API share one placeholder helper', async () => {
+  const shared = await import('../../js/airbnb-placeholder.js');
+  assert.equal(shared.isPlaceholderGuestEmail, isPlaceholderGuestEmail);
+});
