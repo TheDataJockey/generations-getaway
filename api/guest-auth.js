@@ -83,17 +83,32 @@ async function recordPortalSignIn({
     const guestName = guest
       ? clipText([guest.first_name, guest.last_name].filter(Boolean).join(' '), 160)
       : null;
-    const { error } = await supabase.from('portal_sign_in_attempts').insert({
+    let customerNumber = guest?.customer_number || null;
+    if (guest?.id && !customerNumber) {
+      const { data: numRow, error: numErr } = await supabase
+        .from('guests')
+        .select('customer_number')
+        .eq('id', guest.id)
+        .maybeSingle();
+      if (!numErr) customerNumber = numRow?.customer_number || null;
+    }
+    const signinRow = {
       success: !!success,
       failure_reason: success ? null : (failure_reason || null),
       guest_id: guest?.id || null,
+      customer_number: clipText(customerNumber, 20),
       guest_name: guestName,
       attempted_last_name: clipText(attempted_last_name || guest?.last_name, 80),
       booking_id: bookingId,
       reservation_number: clipText(reservation, 40),
       ip_address: clipText(ip, 64),
       user_agent: clipText(userAgent, 400),
-    });
+    };
+    let { error } = await supabase.from('portal_sign_in_attempts').insert(signinRow);
+    if (error && /customer_number/i.test(error.message || '')) {
+      delete signinRow.customer_number;
+      ({ error } = await supabase.from('portal_sign_in_attempts').insert(signinRow));
+    }
     if (error) console.warn('[guest-auth] sign-in log not saved:', error.message);
   } catch (err) {
     console.warn('[guest-auth] sign-in log threw:', err.message);

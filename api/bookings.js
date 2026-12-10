@@ -28,6 +28,7 @@
 import { supabase } from './_lib/supabase.js';
 import { setCors } from './_lib/cors.js';
 import { isPlaceholderGuestEmail } from './_lib/airbnb.js';
+import { resolveAdditionalPerson, saveGuest } from './_lib/guest-identity.js';
 
 // ── Rate limit: max 10 SUBMITTED inquiries per IP per hour ──
 // Counts only successful submissions, not failed validation attempts,
@@ -194,30 +195,19 @@ export default async function handler(req, res) {
     // Guest records ARE created at inquiry stage so we can track them,
     // but portal access is blocked until booking is CONFIRMED —
     // guest-auth only grants access when status = confirmed/completed.
-    let guest;
-    const { data: existingGuest } = await supabase
-      .from('guests')
-      .select('id')
-      .eq('email', cleanData.email)
-      .maybeSingle();
-
-    if (existingGuest) {
-      guest = existingGuest;
-    } else {
-      const { data: newGuest, error: insertError } = await supabase
-        .from('guests')
-        .insert({
-          email:      cleanData.email,
-          first_name: cleanData.first_name,
-          last_name:  cleanData.last_name,
-          phone:      cleanData.phone,
-          is_active:  false, // inactive until booking confirmed
-        })
-        .select('id')
-        .single();
-      if (insertError) throw new Error(`Failed to create guest: ${insertError.message}`);
-      guest = newGuest;
+    // A real email reuses that customer. The same name with a
+    // different email creates a new customer and files the pair.
+    const savedGuest = await saveGuest(supabase, {
+      first_name: cleanData.first_name,
+      last_name:  cleanData.last_name,
+      email:      cleanData.email,
+      phone:      cleanData.phone,
+      extra:      { is_active: false },
+    });
+    if (savedGuest.error) {
+      throw new Error(`Failed to create guest: ${savedGuest.error.message}`);
     }
+    const guest = savedGuest.guest;
 
     // ── Create booking inquiry ──
     const numNights = Math.round(
@@ -340,24 +330,31 @@ export default async function handler(req, res) {
         ? req.body.additional_guests.slice(0, 5)   // occupancy is 4; 5 is slack
         : [];
 
-      const rows = party
-        .map(p => ({
+      const rows = [];
+      for (const p of party) {
+        const row = {
           booking_id: booking.id,
           first_name: String(p?.first_name || '').trim(),
           last_name:  String(p?.last_name  || '').trim() || null,
           email:      String(p?.email      || '').trim().toLowerCase(),
           added_by:   'guest',
-        }))
-        .filter(p =>
-          p.first_name &&
-          /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(p.email) &&
-          p.email !== String(email || '').trim().toLowerCase()   // not the booker
-        );
+        };
+        if (!row.first_name) continue;
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(row.email)) continue;
+        if (row.email === String(email || '').trim().toLowerCase()) continue;
+        if (isPlaceholderGuestEmail(row.email)) continue;
+        const linked = await resolveAdditionalPerson(supabase, row);
+        if (linked.guest && String(linked.guest.id) === String(guest.id)) continue;
+        if (linked.guest?.id) row.guest_id = linked.guest.id;
+        rows.push(row);
+      }
 
       if (rows.length) {
-        const { error: partyErr } = await supabase
-          .from('booking_guests')
-          .insert(rows);
+        let { error: partyErr } = await supabase.from('booking_guests').insert(rows);
+        if (partyErr && (partyErr.code === 'PGRST204' || /guest_id/i.test(partyErr.message || ''))) {
+          const plain = rows.map(({ guest_id, ...rest }) => rest);
+          ({ error: partyErr } = await supabase.from('booking_guests').insert(plain));
+        }
         if (partyErr) {
           console.warn('[bookings] additional guests not saved:', partyErr.message);
         }

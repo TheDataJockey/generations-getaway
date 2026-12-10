@@ -736,6 +736,10 @@
       <button class="nav-item" data-page="guests">
         <span class="nav-icon">👤</span> Guest List
       </button>
+      <button class="nav-item" data-page="duplicate-guests">
+        <span class="nav-icon">👥</span> Possible Duplicates
+        <span class="nav-badge" id="dupBadge" style="display:none;">0</span>
+      </button>
       <button class="nav-item" data-page="portal-signins">
         <span class="nav-icon">🔑</span> Portal Sign-ins
       </button>
@@ -984,7 +988,7 @@
     <div class="admin-page" id="page-guests">
       <div style="display:flex;gap:1rem;margin-bottom:1.5rem;">
         <input type="text" class="form-control" id="guestSearch"
-          placeholder="Search guests..." style="max-width:300px;"/>
+          placeholder="Search name, email, or customer number" style="max-width:340px;"/>
         <select class="form-control" id="guestFilter" style="max-width:180px;">
           <option value="">All Guests</option>
           <option value="vip">VIP</option>
@@ -996,6 +1000,7 @@
           <table class="admin-table">
             <thead>
               <tr>
+                <th>Customer</th>
                 <th>Name</th>
                 <th>Email</th>
                 <th>Phone</th>
@@ -1006,7 +1011,7 @@
               </tr>
             </thead>
             <tbody id="guestListBody">
-              <tr><td colspan="7" style="text-align:center;color:var(--muted);padding:2rem;">Loading...</td></tr>
+              <tr><td colspan="8" style="text-align:center;color:var(--muted);padding:2rem;">Loading...</td></tr>
             </tbody>
           </table>
         </div>
@@ -1019,8 +1024,8 @@
          ═══════════════════════════════ -->
     <div class="admin-page" id="page-portal-signins">
       <div style="display:flex;gap:1rem;margin-bottom:0.8rem;flex-wrap:wrap;align-items:center;">
-        <input type="search" id="portalSigninFilter" class="form-control" style="max-width:320px;"
-               placeholder="Filter by guest or reservation" autocomplete="off"/>
+        <input type="search" id="portalSigninFilter" class="form-control" style="max-width:360px;"
+               placeholder="Filter by guest, customer number, or reservation" autocomplete="off"/>
         <span id="portalSigninCount" style="font-size:0.75rem;color:var(--muted);"></span>
       </div>
       <p id="portalSigninNote" style="font-size:0.75rem;color:var(--muted);margin:0 0 1rem;line-height:1.6;">
@@ -1032,6 +1037,7 @@
             <thead>
               <tr>
                 <th>When (ET)</th>
+                <th>Customer</th>
                 <th>Guest</th>
                 <th>Reservation</th>
                 <th>Result</th>
@@ -1040,10 +1046,23 @@
               </tr>
             </thead>
             <tbody id="portalSigninBody">
-              <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:2rem;">Loading...</td></tr>
+              <tr><td colspan="7" style="text-align:center;color:var(--muted);padding:2rem;">Loading...</td></tr>
             </tbody>
           </table>
         </div>
+      </div>
+    </div>
+
+    <!-- ═══════════════════════════════
+         PAGE: POSSIBLE DUPLICATES
+         Same name, different email. One tap per pair.
+         ═══════════════════════════════ -->
+    <div class="admin-page" id="page-duplicate-guests">
+      <p style="font-size:0.78rem;color:var(--muted);margin:0 0 1rem;line-height:1.6;max-width:720px;">
+        These people share a name but not an email. Keeping a customer number moves the other person's stays, chats, and portal sign-ins onto that guest. Their number is retired and is not reused.
+      </p>
+      <div id="dupList">
+        <div style="text-align:center;color:var(--muted);padding:2rem;">Loading...</div>
       </div>
     </div>
 
@@ -1608,6 +1627,7 @@
           // Sign-in rows include guest names, reservation numbers and IPs.
           if (data.role === 'maintenance') {
             document.querySelector('[data-page="portal-signins"]')?.remove();
+            document.querySelector('[data-page="duplicate-guests"]')?.remove();
           }
         }
       } catch { /* silently fail */ }
@@ -1622,6 +1642,7 @@
       guests:      'Guest <em>Management</em>',
       'add-booking': 'New <em>Booking</em>',
       'portal-signins': 'Portal <em>Sign-ins</em>',
+      'duplicate-guests': 'Possible <em>Duplicates</em>',
       'add-guest': 'Edit <em>Guest</em>',
       knowledge:   'Knowledge <em>Base</em>',
       'chat-log':  'Chat <em>Log</em>',
@@ -1657,6 +1678,7 @@
         case 'requests':      await loadRequests();     break;
         case 'add-booking':   await initAddBooking();    break;
         case 'portal-signins': await loadPortalSignIns(); break;
+        case 'duplicate-guests': await loadDuplicateGuests(); break;
       }
     }
 
@@ -1698,7 +1720,7 @@
           .slice()
           .sort((a, b) => (a.last_name || '').localeCompare(b.last_name || ''))
           .map(g => `<option value="${h(g.id)}" data-pin="${h(g.door_pin || '')}" data-email="${h(g.email || '')}">` +
-                    `${h(g.first_name || '')} ${h(g.last_name || '')} — ${h(g.email || '')}` +
+                    `${h(g.customer_number || '')} ${h(g.first_name || '')} ${h(g.last_name || '')} — ${h(g.email || 'no email')}` +
                     `</option>`).join('');
 
       abSetMode('returning');
@@ -1986,7 +2008,7 @@
         if (data.setup_required) {
           if (note) note.textContent = data.message || 'Sign-in history starts after the database update is applied.';
           if (count) count.textContent = '';
-          body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:2rem;">No sign-ins recorded yet.</td></tr>';
+          body.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:2rem;">No sign-ins recorded yet.</td></tr>';
           return;
         }
 
@@ -1995,7 +2017,7 @@
           ? `${rows.length} attempt${rows.length === 1 ? '' : 's'}`
           : 'No matching attempts';
         if (!rows.length) {
-          body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:2rem;">No sign-ins recorded yet.</td></tr>';
+          body.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:2rem;">No sign-ins recorded yet.</td></tr>';
           return;
         }
 
@@ -2008,6 +2030,7 @@
               h(PORTAL_FAIL[a.failure_reason] || 'Failed') + '</span>';
           return '<tr>' +
             '<td style="white-space:nowrap;">' + h(formatEastern(a.created_at)) + '</td>' +
+            '<td style="font-family:monospace;font-size:0.75rem;">' + h(a.customer_number || '—') + '</td>' +
             '<td>' + h(name) + '</td>' +
             '<td style="font-family:monospace;font-size:0.75rem;">' + h(a.reservation_number || '—') + '</td>' +
             '<td>' + result + '</td>' +
@@ -2016,7 +2039,7 @@
             '</tr>';
         }).join('');
       } catch (err) {
-        body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#EF9A9A;padding:2rem;">' +
+        body.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#EF9A9A;padding:2rem;">' +
           h(err.message) + '</td></tr>';
       }
     }
@@ -2025,6 +2048,120 @@
       clearTimeout(portalSigninTimer);
       portalSigninTimer = setTimeout(loadPortalSignIns, 250);
     });
+
+    function dupStayLine(stay) {
+      const when = stay.check_in_date
+        ? formatDate(stay.check_in_date) + ' – ' + formatDate(stay.check_out_date)
+        : '';
+      return '<div style="font-size:0.75rem;color:var(--sky);line-height:1.5;">' +
+        h(stay.number || 'Stay') + (when ? ' · ' + h(when) : '') +
+        ' · ' + h(stay.status || '') + '</div>';
+    }
+
+    function dupCard(person) {
+      const stays = (person.bookings || []).map(dupStayLine).join('')
+        || '<div style="font-size:0.75rem;color:var(--muted);">No bookings</div>';
+      return '<div style="flex:1;min-width:240px;padding:0.9rem 1rem;background:rgba(13,27,46,0.45);border:1px solid rgba(46,95,163,0.25);border-radius:4px;">' +
+        '<div style="font-family:monospace;color:var(--sky);font-size:0.8rem;">' + h(person.customer_number || '—') + '</div>' +
+        '<div style="color:var(--cream);font-size:1rem;margin:0.15rem 0 0.4rem;">' +
+          h(person.first_name || '') + ' ' + h(person.last_name || '') + '</div>' +
+        '<div style="font-size:0.78rem;color:var(--muted);">' + h(person.email || 'No email') + '</div>' +
+        '<div style="font-size:0.78rem;color:var(--muted);margin-bottom:0.5rem;">' + h(person.phone || 'No phone') + '</div>' +
+        stays +
+      '</div>';
+    }
+
+    async function postDuplicate(id, body) {
+      const res = await fetch('/api/admin?resource=duplicate-guests', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ id, ...body }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    async function loadDuplicateGuests() {
+      const list = document.getElementById('dupList');
+      const badge = document.getElementById('dupBadge');
+      if (!list) return;
+      try {
+        const res = await fetch('/api/admin?resource=duplicate-guests', { headers: authHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        const pairs = data.pairs || [];
+        if (badge) {
+          badge.style.display = pairs.length ? '' : 'none';
+          badge.textContent = String(pairs.length);
+        }
+        if (data.setup_required) {
+          list.innerHTML = '<div style="color:var(--muted);padding:1.5rem;">' +
+            h(data.message || 'Run the database update to turn this list on.') + '</div>';
+          return;
+        }
+        if (!pairs.length) {
+          list.innerHTML = '<div style="color:var(--muted);padding:1.5rem;">No possible duplicates.</div>';
+          return;
+        }
+        list.innerHTML = pairs.map(function (pair) {
+          const keepLeft = pair.left.customer_number || 'left';
+          const keepRight = pair.right.customer_number || 'right';
+          return '<div class="panel" style="margin-bottom:1rem;" data-dup="' + h(pair.id) + '">' +
+            '<div class="panel-body">' +
+              '<div style="display:flex;gap:0.8rem;flex-wrap:wrap;">' +
+                dupCard(pair.left) + dupCard(pair.right) +
+              '</div>' +
+              '<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-top:0.9rem;">' +
+                '<button type="button" class="btn btn-primary" data-dup-keep="' + h(pair.left.id) + '" data-dup-id="' + h(pair.id) + '">Keep ' + h(keepLeft) + '</button>' +
+                '<button type="button" class="btn btn-primary" data-dup-keep="' + h(pair.right.id) + '" data-dup-id="' + h(pair.id) + '">Keep ' + h(keepRight) + '</button>' +
+                '<button type="button" class="btn btn-ghost" data-dup-dismiss="' + h(pair.id) + '">Not a duplicate</button>' +
+              '</div>' +
+              '<div class="dup-msg" style="margin-top:0.5rem;font-size:0.78rem;"></div>' +
+            '</div></div>';
+        }).join('');
+
+        list.querySelectorAll('[data-dup-keep]').forEach(function (btn) {
+          btn.addEventListener('click', async function () {
+            const card = btn.closest('[data-dup]');
+            const msg = card.querySelector('.dup-msg');
+            btn.disabled = true;
+            try {
+              const out = await postDuplicate(btn.getAttribute('data-dup-id'), {
+                action: 'merge',
+                keep_guest_id: btn.getAttribute('data-dup-keep'),
+              });
+              msg.style.color = '#81C784';
+              msg.textContent = 'Merged. ' + (out.customer_number || 'That customer number') + ' remains.';
+              setTimeout(loadDuplicateGuests, 600);
+            } catch (err) {
+              msg.style.color = '#EF9A9A';
+              msg.textContent = err.message;
+              btn.disabled = false;
+            }
+          });
+        });
+        list.querySelectorAll('[data-dup-dismiss]').forEach(function (btn) {
+          btn.addEventListener('click', async function () {
+            const card = btn.closest('[data-dup]');
+            const msg = card.querySelector('.dup-msg');
+            btn.disabled = true;
+            try {
+              await postDuplicate(btn.getAttribute('data-dup-dismiss'), { action: 'dismiss' });
+              msg.style.color = '#81C784';
+              msg.textContent = 'Left as two guests.';
+              setTimeout(loadDuplicateGuests, 400);
+            } catch (err) {
+              msg.style.color = '#EF9A9A';
+              msg.textContent = err.message;
+              btn.disabled = false;
+            }
+          });
+        });
+      } catch (err) {
+        list.innerHTML = '<div style="color:#EF9A9A;padding:1.5rem;">' + h(err.message) + '</div>';
+      }
+    }
     // Picking a returning guest brings their existing door code with them.
     document.getElementById('abGuestId')?.addEventListener('change', function () {
       const pin = this.selectedOptions[0]?.dataset.pin || '';
@@ -2869,6 +3006,7 @@
         if (data.guests?.length) {
           tbody.innerHTML = data.guests.map(g => `
             <tr>
+              <td style="font-family:monospace;font-size:0.75rem;">${h(g.customer_number || '—')}</td>
               <td>${h(g.first_name)} ${h(g.last_name)}
                 ${g.vip_status ? '<span class="badge badge-orange" style="font-size:0.55rem;margin-left:0.3rem;">VIP</span>' : ''}
               </td>
@@ -2885,7 +3023,7 @@
               </td>
             </tr>`).join('');
         } else {
-          tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:2rem;">No guests found</td></tr>';
+          tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:2rem;">No guests found</td></tr>';
         }
       } catch (err) {
         console.error('Guests load error:', err);
@@ -3353,7 +3491,7 @@
         document.getElementById('bookingModalBody').innerHTML = `
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:1.2rem;">
             <div class="form-group"><label>Guest</label>
-              <div style="color:var(--cream);padding:0.5rem 0;">${name}</div></div>
+              <div style="color:var(--cream);padding:0.5rem 0;">${name}${data.customer_number ? ` <span style="color:var(--sky);font-family:monospace;font-size:0.8rem;">${h(data.customer_number)}</span>` : ''}</div></div>
             <div class="form-group"><label>Status</label>
               <div style="padding:0.5rem 0;"><span class="status status-${data.status || 'inquiry'}">${dash(data.status)}</span></div></div>
             <div class="form-group"><label>Check-In</label>

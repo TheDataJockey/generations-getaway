@@ -1,12 +1,13 @@
 -- ============================================================
 --  Generations Getaway LLC
---  Airbnb $0 bookings + guest portal sign-in log
+--  Airbnb $0 bookings, portal sign-in log, customer numbers,
+--  and the possible-duplicate queue.
 --
---  Run ONCE in Supabase: SQL Editor -> New query -> paste -> Run.
---  Do this before deploying the code that writes payment_status
---  'external' or a guest with no email. Until then, saving an
---  Airbnb booking or opening the sign-in log will say this file
---  still needs to be applied.
+--  Run ONCE in Supabase: SQL Editor -> New query -> paste -> Run
+--  the whole file. Do this before deploying. Until then, a new
+--  Airbnb booking cannot be saved, and customer numbers are not
+--  assigned. The script is safe to run a second time: it only
+--  fills blank customer numbers and does not reissue old ones.
 --
 --  This does not send email, create a booking, or charge anyone.
 --  The only existing rows it touches are Airbnb-source stays that
@@ -66,6 +67,7 @@ create table if not exists public.portal_sign_in_attempts (
   success              boolean not null,
   failure_reason       text,
   guest_id             uuid references public.guests (id) on delete set null,
+  customer_number      text,
   guest_name           text,
   attempted_last_name  text,
   booking_id           uuid references public.bookings (id) on delete set null,
@@ -110,3 +112,182 @@ revoke all on sequence public.portal_sign_in_attempts_id_seq from public, anon, 
 
 grant select, insert on table public.portal_sign_in_attempts to service_role;
 grant usage, select on sequence public.portal_sign_in_attempts_id_seq to service_role;
+
+-- If an earlier draft of this file already created the table, add the
+-- customer number column the sign-in list displays.
+alter table public.portal_sign_in_attempts
+  add column if not exists customer_number text;
+
+-- ── 4. Customer numbers ──────────────────────────────────────
+-- GG-C-0001, GG-C-0002, … one sequence for the life of the
+-- property. The uuid primary key and every foreign key stay as
+-- they are. This number is what admin screens show.
+--
+-- The sequence only increases. Merging two guests keeps both
+-- numbers on their rows (the one that was not chosen stays on the
+-- retired row), so a number is never issued again.
+create sequence if not exists public.guest_customer_number_seq as bigint;
+
+alter table public.guests
+  add column if not exists customer_number text;
+
+alter table public.guests
+  add column if not exists merged_into_guest_id uuid;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'guests_merged_into_guest_id_fkey'
+  ) then
+    alter table public.guests
+      add constraint guests_merged_into_guest_id_fkey
+      foreign key (merged_into_guest_id) references public.guests (id);
+  end if;
+end $$;
+
+-- Same person for duplicate checks: lower case, single spaces.
+-- Blank first or last name does not match anyone.
+alter table public.guests
+  add column if not exists name_key text
+  generated always as (
+    case
+      when length(btrim(first_name)) = 0
+        or length(btrim(coalesce(last_name, ''))) = 0 then null
+      else lower(regexp_replace(btrim(first_name) || ' ' || btrim(last_name), '\s+', ' ', 'g'))
+    end
+  ) stored;
+
+-- Numbers for people who already exist, oldest first.
+-- A second run only fills blanks and continues after the highest
+-- number already issued.
+with ranked as (
+  select id,
+         row_number() over (order by created_at asc, id asc)
+         + coalesce((
+             select max((substring(customer_number from 6))::int)
+             from public.guests
+             where customer_number ~ '^GG-C-[0-9]+$'
+           ), 0) as n
+  from public.guests
+  where customer_number is null
+)
+update public.guests g
+   set customer_number = 'GG-C-' || lpad(ranked.n::text, 4, '0')
+  from ranked
+ where g.id = ranked.id;
+
+do $$
+declare
+  max_n int;
+begin
+  select max((substring(customer_number from 6))::int)
+    into max_n
+    from public.guests
+   where customer_number ~ '^GG-C-[0-9]+$';
+
+  if max_n is null then
+    perform setval('public.guest_customer_number_seq', 1, false);
+  else
+    perform setval('public.guest_customer_number_seq', max_n, true);
+  end if;
+end $$;
+
+alter table public.guests alter column customer_number set not null;
+
+create unique index if not exists guests_customer_number_key
+  on public.guests (customer_number);
+
+create index if not exists guests_name_key_idx
+  on public.guests (name_key);
+
+create or replace function public.guests_set_customer_number()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.customer_number is null or btrim(new.customer_number) = '' then
+    new.customer_number :=
+      'GG-C-' || lpad(nextval('public.guest_customer_number_seq')::text, 4, '0');
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists guests_set_customer_number on public.guests;
+create trigger guests_set_customer_number
+  before insert on public.guests
+  for each row
+  execute function public.guests_set_customer_number();
+
+revoke all on function public.guests_set_customer_number() from public, anon, authenticated;
+grant execute on function public.guests_set_customer_number() to service_role;
+revoke all on sequence public.guest_customer_number_seq from public, anon, authenticated;
+grant usage, select on sequence public.guest_customer_number_seq to service_role;
+
+comment on column public.guests.customer_number is
+  'Human id GG-C-0001. Assigned from guest_customer_number_seq. Never reused, including after a merge.';
+
+-- ── 5. Possible-duplicate review ─────────────────────────────
+-- One row per pair. Dismissed and merged rows stay, so the same
+-- pair is not filed again. anon and authenticated have no access.
+create table if not exists public.guest_duplicate_reviews (
+  id             bigint generated always as identity primary key,
+  created_at     timestamptz not null default now(),
+  guest_a_id     uuid not null references public.guests (id),
+  guest_b_id     uuid not null references public.guests (id),
+  status         text not null default 'open',
+  match_reason   text not null default 'name',
+  resolved_at    timestamptz,
+  resolved_by    text,
+  kept_guest_id  uuid references public.guests (id),
+  constraint guest_duplicate_reviews_pair_order check (guest_a_id < guest_b_id),
+  constraint guest_duplicate_reviews_status_check check (
+    status = any (array['open'::text, 'merged'::text, 'dismissed'::text])
+  ),
+  constraint guest_duplicate_reviews_pair_key unique (guest_a_id, guest_b_id)
+);
+
+comment on table public.guest_duplicate_reviews is
+  'Same-name guests waiting for Kyle to merge them or mark them as different people. Admin-only via the service role.';
+
+create index if not exists guest_duplicate_reviews_status_idx
+  on public.guest_duplicate_reviews (status, created_at desc);
+
+alter table public.guest_duplicate_reviews enable row level security;
+alter table public.guest_duplicate_reviews force row level security;
+
+revoke all on table public.guest_duplicate_reviews from public, anon, authenticated;
+revoke all on sequence public.guest_duplicate_reviews_id_seq from public, anon, authenticated;
+grant select, insert, update on table public.guest_duplicate_reviews to service_role;
+grant usage, select on sequence public.guest_duplicate_reviews_id_seq to service_role;
+
+-- Existing guests who already share a name. Email is not involved.
+insert into public.guest_duplicate_reviews (guest_a_id, guest_b_id, status, match_reason)
+select a.id, b.id, 'open', 'name'
+  from public.guests a
+  join public.guests b
+    on a.name_key = b.name_key
+   and a.id < b.id
+   and a.name_key is not null
+   and a.merged_into_guest_id is null
+   and b.merged_into_guest_id is null
+on conflict (guest_a_id, guest_b_id) do nothing;
+
+-- ── 6. Party rows can point at a customer ────────────────────
+-- An additional person whose real email already belongs to a
+-- customer is linked here instead of becoming a second guest.
+do $$
+begin
+  if to_regclass('public.booking_guests') is not null
+     and not exists (
+       select 1 from information_schema.columns
+       where table_schema = 'public'
+         and table_name = 'booking_guests'
+         and column_name = 'guest_id'
+     ) then
+    alter table public.booking_guests
+      add column guest_id uuid references public.guests (id) on delete set null;
+    create index booking_guests_guest_id_idx on public.booking_guests (guest_id);
+  end if;
+end $$;
