@@ -494,7 +494,8 @@ export default async function handler(req, res) {
       userAgent: req.headers['user-agent'],
     });
 
-    // ── Return safe guest data (no full PIN, no sensitive fields) ──
+    // ── Return safe guest data (no full PIN, no customer number) ──
+    // GG-C numbers are admin-only. This object is what the portal shows.
     // ── Fetch all bookings for this guest (for stay history) ──
     const { data: allBookings } = await supabase
       .from('bookings')

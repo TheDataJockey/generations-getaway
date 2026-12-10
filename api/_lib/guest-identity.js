@@ -14,6 +14,15 @@
 
 import { isDeliverableGuestEmail, normalizeEmail } from './airbnb.js';
 
+/** Remove an internal customer number from text a guest might see. */
+export function redactCustomerNumber(text) {
+  return String(text || '')
+    .replace(/GG-C-\d+/gi, '')
+    .replace(/customer_number/gi, 'a private field')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
 export function nameKey(first, last) {
   const f = String(first || '').trim().replace(/\s+/g, ' ').toLowerCase();
   const l = String(last || '').trim().replace(/\s+/g, ' ').toLowerCase();

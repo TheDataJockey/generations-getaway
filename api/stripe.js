@@ -31,6 +31,7 @@
 
 import { createClient } from '@supabase/supabase-js';
 import { isAirbnbChannelBooking, isDeliverableGuestEmail } from './_lib/airbnb.js';
+import { redactCustomerNumber } from './_lib/guest-identity.js';
 
 const STRIPE_SECRET_KEY     = process.env.STRIPE_SECRET_KEY;
 const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET;
@@ -158,7 +159,7 @@ export default async function handler(req, res) {
     }
   } catch (err) {
     console.error(`[stripe/${action}]`, err.message);
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: redactCustomerNumber(err.message) });
   }
 }
 

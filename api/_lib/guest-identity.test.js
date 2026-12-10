@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fieldsToKeep, nameKey, orderedPair } from './guest-identity.js';
+import { fieldsToKeep, nameKey, orderedPair, redactCustomerNumber } from './guest-identity.js';
+
+test('a guest-facing error does not keep a customer number', () => {
+  const raw = 'duplicate key value violates unique constraint (GG-C-0007) on customer_number';
+  const clean = redactCustomerNumber(raw);
+  assert.equal(clean.includes('GG-C-0007'), false);
+  assert.equal(clean.toLowerCase().includes('customer_number'), false);
+});
 
 test('name key ignores case and extra spaces', () => {
   assert.equal(nameKey('  Jordan', 'Hale'), 'jordan hale');

@@ -28,7 +28,11 @@
 import { supabase } from './_lib/supabase.js';
 import { setCors } from './_lib/cors.js';
 import { isPlaceholderGuestEmail } from './_lib/airbnb.js';
-import { resolveAdditionalPerson, saveGuest } from './_lib/guest-identity.js';
+import { redactCustomerNumber, resolveAdditionalPerson, saveGuest } from './_lib/guest-identity.js';
+
+function publicDetail(message) {
+  return redactCustomerNumber(message).slice(0, 300);
+}
 
 // ── Rate limit: max 10 SUBMITTED inquiries per IP per hour ──
 // Counts only successful submissions, not failed validation attempts,
@@ -411,7 +415,9 @@ export default async function handler(req, res) {
     console.error('[/api/bookings]', err);
     return res.status(500).json({
       error: 'We could not save your request. Please try again, or email us directly.',
-      detail: err.message,   // shown in the browser console for diagnosis
+      // The browser logs this. Strip the internal customer number if a
+      // database error happens to quote it.
+      detail: publicDetail(err.message),
     });
   }
 }

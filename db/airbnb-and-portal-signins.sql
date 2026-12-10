@@ -226,7 +226,12 @@ revoke all on sequence public.guest_customer_number_seq from public, anon, authe
 grant usage, select on sequence public.guest_customer_number_seq to service_role;
 
 comment on column public.guests.customer_number is
-  'Human id GG-C-0001. Assigned from guest_customer_number_seq. Never reused, including after a merge.';
+  'Admin-only id GG-C-0001. Never shown to guests, never put in guest email, the portal, or Stripe. Assigned from guest_customer_number_seq. Never reused, including after a merge.';
+
+-- Guests and the public anon key cannot read this column, even if a
+-- later row policy lets them see the rest of the guest row. The admin
+-- API uses the service role, which is not revoked here.
+revoke select (customer_number) on table public.guests from anon, authenticated;
 
 -- ── 5. Possible-duplicate review ─────────────────────────────
 -- One row per pair. Dismissed and merged rows stay, so the same
