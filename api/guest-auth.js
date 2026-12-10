@@ -32,12 +32,13 @@
  *
  * DATABASE TABLES USED:
  *   - guests, bookings, reservation_requests,
- *     audit_logs, visitor_logs
+ *     audit_logs, visitor_logs, portal_sign_in_attempts
  */
 
 import crypto from 'crypto';
 import { supabase } from './_lib/supabase.js';
 import { setCors } from './_lib/cors.js';
+import { isDeliverableGuestEmail } from './_lib/airbnb.js';
 
 // ── Supabase admin client (service role — server only) ──
 
@@ -50,6 +51,69 @@ const LOCKOUT_RULES = [
 
 // ── Max attempts before permanent lock ──
 const HARD_LOCK_ATTEMPTS = 15;
+
+function clipText(value, max) {
+  if (value == null) return null;
+  const s = String(value).replace(/[\u0000-\u001F\u007F]/g, '').trim();
+  return s ? s.slice(0, max) : null;
+}
+
+/**
+ * Record a portal sign-in attempt. Never stores the PIN.
+ * A missing table (migration not applied yet) must not block login.
+ */
+async function recordPortalSignIn({
+  success, failure_reason, guest, attempted_last_name, booking, ip, userAgent,
+}) {
+  try {
+    let bookingId = booking?.id || null;
+    let reservation = booking?.confirmation_id || booking?.request_id || null;
+    if (guest?.id && !reservation) {
+      const { data } = await supabase
+        .from('bookings')
+        .select('id, confirmation_id, request_id')
+        .eq('guest_id', guest.id)
+        .in('status', ['confirmed', 'paid', 'checked_in', 'completed'])
+        .order('check_in_date', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      bookingId = data?.id || null;
+      reservation = data?.confirmation_id || data?.request_id || null;
+    }
+    const guestName = guest
+      ? clipText([guest.first_name, guest.last_name].filter(Boolean).join(' '), 160)
+      : null;
+    let customerNumber = guest?.customer_number || null;
+    if (guest?.id && !customerNumber) {
+      const { data: numRow, error: numErr } = await supabase
+        .from('guests')
+        .select('customer_number')
+        .eq('id', guest.id)
+        .maybeSingle();
+      if (!numErr) customerNumber = numRow?.customer_number || null;
+    }
+    const signinRow = {
+      success: !!success,
+      failure_reason: success ? null : (failure_reason || null),
+      guest_id: guest?.id || null,
+      customer_number: clipText(customerNumber, 20),
+      guest_name: guestName,
+      attempted_last_name: clipText(attempted_last_name || guest?.last_name, 80),
+      booking_id: bookingId,
+      reservation_number: clipText(reservation, 40),
+      ip_address: clipText(ip, 64),
+      user_agent: clipText(userAgent, 400),
+    };
+    let { error } = await supabase.from('portal_sign_in_attempts').insert(signinRow);
+    if (error && /customer_number/i.test(error.message || '')) {
+      delete signinRow.customer_number;
+      ({ error } = await supabase.from('portal_sign_in_attempts').insert(signinRow));
+    }
+    if (error) console.warn('[guest-auth] sign-in log not saved:', error.message);
+  } catch (err) {
+    console.warn('[guest-auth] sign-in log threw:', err.message);
+  }
+}
 
 
 
@@ -226,6 +290,13 @@ export default async function handler(req, res) {
     .gte('created_at', oneHourAgo);
 
   if (ipCount >= 20) {
+    await recordPortalSignIn({
+      success: false,
+      failure_reason: 'rate_limited',
+      attempted_last_name: req.body?.last_name,
+      ip,
+      userAgent: req.headers['user-agent'],
+    });
     return res.status(429).json({
       error: 'Too many login attempts from this device. Please try again later.'
     });
@@ -243,10 +314,18 @@ export default async function handler(req, res) {
 
     // ── Basic input validation ──
     if (!last_name?.trim() || !pin) {
+      await recordPortalSignIn({
+        success: false, failure_reason: 'invalid_input',
+        attempted_last_name: last_name, ip, userAgent: req.headers['user-agent'],
+      });
       return res.status(400).json({ error: 'Last name and PIN are required.' });
     }
 
     if (!/^\d{4}$/.test(pin)) {
+      await recordPortalSignIn({
+        success: false, failure_reason: 'invalid_input',
+        attempted_last_name: last_name, ip, userAgent: req.headers['user-agent'],
+      });
       return res.status(400).json({ error: 'PIN must be exactly 4 digits.' });
     }
 
@@ -267,6 +346,10 @@ export default async function handler(req, res) {
 
     // ── No guest found — return generic error (don't reveal if last name exists) ──
     if (!guests || guests.length === 0) {
+      await recordPortalSignIn({
+        success: false, failure_reason: 'unknown_guest',
+        attempted_last_name: last_name, ip, userAgent: req.headers['user-agent'],
+      });
       return res.status(401).json({ error: 'Last name or PIN is incorrect.' });
     }
 
@@ -317,11 +400,26 @@ export default async function handler(req, res) {
         console.warn(`[SECURITY] Guest ${targetGuest.id} reached ${newAttempts} failed PIN attempts from IP ${ip}`);
       }
 
+      // Several people can share a last name. Only attach the attempt
+      // to a guest when exactly one active record matched, so a wrong
+      // PIN is not written against the wrong person.
+      await recordPortalSignIn({
+        success: false,
+        failure_reason: 'bad_pin',
+        guest: guests.length === 1 ? targetGuest : null,
+        attempted_last_name: last_name,
+        ip,
+        userAgent: req.headers['user-agent'],
+      });
       return res.status(401).json({ error: 'Last name or PIN is incorrect.' });
     }
 
     // ── Check if account is locked ──
     if (matchedGuest.is_blacklisted) {
+      await recordPortalSignIn({
+        success: false, failure_reason: 'blacklisted', guest: matchedGuest,
+        attempted_last_name: last_name, ip, userAgent: req.headers['user-agent'],
+      });
       return res.status(423).json({
         error: 'This account has been locked. Please contact Generations Getaway LLC.'
       });
@@ -331,6 +429,10 @@ export default async function handler(req, res) {
       const remaining = Math.ceil(
         (new Date(matchedGuest.locked_until) - Date.now()) / 60000
       );
+      await recordPortalSignIn({
+        success: false, failure_reason: 'locked', guest: matchedGuest,
+        attempted_last_name: last_name, ip, userAgent: req.headers['user-agent'],
+      });
       return res.status(423).json({
         error: `Account temporarily locked. Please try again in ${remaining} minute${remaining !== 1 ? 's' : ''}.`
       });
@@ -338,6 +440,10 @@ export default async function handler(req, res) {
 
     // ── Check PIN expiry ──
     if (matchedGuest.pin_expires_at && new Date(matchedGuest.pin_expires_at) < new Date()) {
+      await recordPortalSignIn({
+        success: false, failure_reason: 'pin_expired', guest: matchedGuest,
+        attempted_last_name: last_name, ip, userAgent: req.headers['user-agent'],
+      });
       return res.status(401).json({
         error: 'Your access PIN has expired. Please contact Generations Getaway LLC.'
       });
@@ -355,7 +461,7 @@ export default async function handler(req, res) {
     // ── Fetch current booking for this guest ──
     const { data: booking } = await supabase
       .from('bookings')
-      .select('id, check_in_date, check_out_date, yale_pin_code, num_nights, num_guests, welcome_note, payment_method, payment_status, total_amount, amount_received, balance_due, nightly_rate')
+      .select('id, confirmation_id, request_id, check_in_date, check_out_date, yale_pin_code, num_nights, num_guests, welcome_note, payment_method, payment_status, total_amount, amount_received, balance_due, nightly_rate')
       .eq('guest_id', matchedGuest.id)
       .in('status', ['confirmed', 'completed'])
       .order('check_in_date', { ascending: false })
@@ -370,6 +476,8 @@ export default async function handler(req, res) {
     const token = makeGuestToken(matchedGuest.id);
 
     // ── Log the successful login ──
+    // audit_logs keeps the historical row. portal_sign_in_attempts is
+    // what the admin sign-in page reads, including the reservation.
     await supabase.from('audit_logs').insert({
       action:     'login',
       table_name: 'guests',
@@ -377,8 +485,17 @@ export default async function handler(req, res) {
       ip_address: ip,
       user_agent: req.headers['user-agent'] || null,
     });
+    await recordPortalSignIn({
+      success: true,
+      guest: matchedGuest,
+      booking,
+      attempted_last_name: last_name,
+      ip,
+      userAgent: req.headers['user-agent'],
+    });
 
-    // ── Return safe guest data (no full PIN, no sensitive fields) ──
+    // ── Return safe guest data (no full PIN, no customer number) ──
+    // GG-C numbers are admin-only. This object is what the portal shows.
     // ── Fetch all bookings for this guest (for stay history) ──
     const { data: allBookings } = await supabase
       .from('bookings')
@@ -754,7 +871,7 @@ async function handleResendActivation(req, res) {
       !!booking?.deposit_paid_at || booking?.payment_status === 'paid' ||
       Number(booking?.amount_received || 0) > 0;
 
-    if (!booking || !g?.email || !nameOk || !statusOk || !paidOk) {
+    if (!booking || !isDeliverableGuestEmail(g?.email) || !nameOk || !statusOk || !paidOk) {
       return res.status(200).json({ message: VAGUE });   // never confirm or deny
     }
 

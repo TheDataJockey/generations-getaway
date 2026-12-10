@@ -40,6 +40,7 @@ import {
   sendReviewRequest,
   sendToParty,
 } from './_lib/email.js';
+import { isAirbnbChannelBooking, isDeliverableGuestEmail } from './_lib/airbnb.js';
 
 /**
  * Send one of the scheduled emails to the primary guest and to any
@@ -106,6 +107,7 @@ export default async function handler(req, res) {
         email_checkout_sent, email_review_sent,
         balance_amount, balance_due_date, balance_sent_at,
         deposit_paid_at, payment_status,
+        quoted_total, total_amount, amount_received, stripe_payment_link_url,
         confirmation_id, door_code_removal_sent_at,
         guests(id, first_name, last_name, email, phone, pin_code, door_pin)
       `)
@@ -131,9 +133,11 @@ export default async function handler(req, res) {
       const plan = [];
       for (const booking of bookings) {
         const g = booking.guests;
-        if (!g?.email) continue;
+        const canEmail = isDeliverableGuestEmail(g?.email);
+        const channel = isAirbnbChannelBooking(booking);
+        if (!canEmail) continue;
         const who = `${g.email} (${booking.request_id || booking.id})`;
-        if (booking.balance_due_date && booking.balance_due_date <= today &&
+        if (!channel && booking.balance_due_date && booking.balance_due_date <= today &&
             Number(booking.balance_amount) > 0 && !booking.balance_sent_at &&
             booking.payment_status !== 'paid') {
           plan.push(`Balance request $${booking.balance_amount} → ${who}`);
@@ -165,12 +169,16 @@ export default async function handler(req, res) {
     // ── Process each booking ──
     for (const booking of bookings) {
       const guest = booking.guests;
-      if (!guest?.email) continue;
+      const canEmail = isDeliverableGuestEmail(guest?.email);
+      const channel = isAirbnbChannelBooking(booking);
 
       // 0. Balance payment request — on the balance due date
       //    (14 days before arrival, set when the quote was captured).
       //    Sent once: balance_sent_at guards against repeats.
-      if (booking.balance_due_date &&
+      //    Airbnb-channel stays are already collected, so they never
+      //    get a Stripe balance link.
+      if (canEmail && !channel &&
+          booking.balance_due_date &&
           booking.balance_due_date <= today &&
           Number(booking.balance_amount) > 0 &&
           !booking.balance_sent_at &&
@@ -234,6 +242,10 @@ export default async function handler(req, res) {
           }
         }
       }
+
+      // Guest mail stops here when there is no real address. The door
+      // code reminder above still goes to Kyle.
+      if (!canEmail) continue;
 
       // 1. Welcome email — 3 days before check-in
       if (booking.check_in_date === in3Days && !booking.email_welcome_sent) {

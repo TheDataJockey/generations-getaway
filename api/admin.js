@@ -36,6 +36,23 @@
 import crypto from 'crypto';
 import { supabase, missingSupabaseEnv } from './_lib/supabase.js';
 import { setCors } from './_lib/cors.js';
+import {
+  airbnbMoneyColumns,
+  airbnbZeroPricing,
+  isAirbnbChannelBooking,
+  isAirbnbSource,
+  isDeliverableGuestEmail,
+  isPlaceholderGuestEmail,
+  resolveGuestEmail,
+} from './_lib/airbnb.js';
+import {
+  enqueueNameDuplicate,
+  findGuestByEmail,
+  findGuestsByName,
+  mergeGuests,
+  resolveAdditionalPerson,
+  saveGuest,
+} from './_lib/guest-identity.js';
 
 const ADMIN_CORS_OPTS = {
   methods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
@@ -77,6 +94,17 @@ async function validateAdminToken(token, requiredRole = null) {
 // 1050.0000000000002 into a stored total.
 function round2(n) {
   return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+}
+
+const AIRBNB_MIGRATION_ERROR =
+  'Run db/airbnb-and-portal-signins.sql in Supabase before saving an Airbnb booking with no email. Nothing was saved.';
+
+function airbnbSchemaMissing(err) {
+  const msg = `${err?.message || ''} ${err?.details || ''} ${err?.hint || ''}`;
+  return /payment_status_check/i.test(msg)
+    || /null value in column "email"/i.test(msg)
+    || err?.code === '23502' && /email/i.test(msg)
+    || err?.code === '23514' && /payment_status/i.test(msg);
 }
 
 // ── Audit log helper ──
@@ -171,6 +199,8 @@ async function route(req, res) {
     case 'new-booking':      return handleNewBooking(req, res, token);
     case 'resend-email':     return handleResendEmail(req, res, token);
     case 'party':            return handleParty(req, res, token);
+    case 'portal-signins':   return handlePortalSignIns(req, res, token);
+    case 'duplicate-guests': return handleDuplicateGuests(req, res, token);
     case 'pricing-all':
     case 'season':
     case 'settings':
@@ -288,14 +318,36 @@ async function handleGuests(req, res, token) {
         return res.status(200).json(data);
       }
 
+      const safeSearch = String(search || '').replace(/[%_,()*]/g, '').slice(0, 80);
       let query = supabase
         .from('guests')
-        .select('id, first_name, last_name, email, phone, door_pin, total_stays, is_active, is_blacklisted, vip_status, bookings(check_out_date)')
+        .select('id, customer_number, first_name, last_name, email, phone, door_pin, total_stays, is_active, is_blacklisted, vip_status, bookings(check_out_date)')
+        .is('merged_into_guest_id', null)
         .order('last_name', { ascending: true });
-      if (search) query = query.or(`first_name.ilike.%${search}%,last_name.ilike.%${search}%,email.ilike.%${search}%`);
+      if (safeSearch) {
+        query = query.or(
+          `first_name.ilike.%${safeSearch}%,last_name.ilike.%${safeSearch}%,email.ilike.%${safeSearch}%,customer_number.ilike.%${safeSearch}%`
+        );
+      }
       if (filter === 'vip')         query = query.eq('vip_status', true);
       if (filter === 'blacklisted') query = query.eq('is_blacklisted', true);
-      const { data, error } = await query;
+      let { data, error } = await query;
+      if (error && /customer_number|merged_into/i.test(error.message || '')) {
+        let retry = supabase
+          .from('guests')
+          .select('id, first_name, last_name, email, phone, door_pin, total_stays, is_active, is_blacklisted, vip_status, bookings(check_out_date)')
+          .order('last_name', { ascending: true });
+        if (safeSearch) {
+          retry = retry.or(
+            `first_name.ilike.%${safeSearch}%,last_name.ilike.%${safeSearch}%,email.ilike.%${safeSearch}%`
+          );
+        }
+        if (filter === 'vip') retry = retry.eq('vip_status', true);
+        if (filter === 'blacklisted') retry = retry.eq('is_blacklisted', true);
+        const second = await retry;
+        data = second.data;
+        error = second.error;
+      }
       if (error) throw error;
       return res.status(200).json({
         guests: (data || []).map(g => ({
@@ -311,27 +363,44 @@ async function handleGuests(req, res, token) {
       const errors = validateGuest(body);
       if (errors.length) return res.status(400).json({ error: errors.join(' ') });
 
-      const { data: guest, error: gErr } = await supabase
-        .from('guests')
-        .upsert({
-          first_name: body.first_name, last_name: body.last_name,
-          email: body.email, phone: body.phone,
-          emergency_name: body.emergency_name, emergency_phone: body.emergency_phone,
+      const channel = isAirbnbSource(body.booking_source);
+      const resolved = resolveGuestEmail(body.email, { airbnbChannel: channel });
+      if (resolved.error) return res.status(400).json({ error: resolved.error });
+
+      // A real email reuses that customer. The same name with a
+      // different or blank email creates a new customer and files
+      // the pair for review. The placeholder inbox is not an email.
+      const saved = await saveGuest(supabase, {
+        first_name: body.first_name,
+        last_name: body.last_name,
+        email: resolved.email,
+        phone: body.phone,
+        extra: {
+          emergency_name: body.emergency_name,
+          emergency_phone: body.emergency_phone,
+          // pin_code is the portal login. door_pin is the Yale keypad.
           pin_code: body.pin_code,
-          // These 4 digits seed two different things. pin_code is the
-          // guest's portal LOGIN, which they may change later; door_pin is
-          // the code programmed on the Yale keypad, which is ours. They
-          // used to be one value, which is how the door-removal reminder
-          // ended up naming a portal PIN. Separate from here on.
           door_pin: body.pin_code,
           pin_created_at: new Date().toISOString(),
           pin_expires_at: body.check_out_date ? new Date(body.check_out_date + 'T23:59:59').toISOString() : null,
-          guest_notes: body.guest_notes, maintenance_notes: body.maintenance_notes,
-          payment_notes: body.payment_notes, access_notes: body.access_notes,
-          review_notes: body.review_notes, general_notes: body.general_notes,
-        }, { onConflict: 'email' })
-        .select('id').single();
-      if (gErr) throw gErr;
+          guest_notes: body.guest_notes,
+          maintenance_notes: body.maintenance_notes,
+          payment_notes: body.payment_notes,
+          access_notes: body.access_notes,
+          review_notes: body.review_notes,
+          general_notes: body.general_notes,
+        },
+      });
+      if (saved.error) {
+        if (airbnbSchemaMissing(saved.error)) {
+          return res.status(400).json({ error: AIRBNB_MIGRATION_ERROR });
+        }
+        throw saved.error;
+      }
+      const guest = saved.guest;
+      if (saved.reused && body.pin_code && body.pin_code !== guest.door_pin) {
+        await supabase.from('guests').update({ door_pin: body.pin_code }).eq('id', guest.id);
+      }
 
       const nights = body.check_in_date && body.check_out_date
         ? Math.round((new Date(body.check_out_date) - new Date(body.check_in_date)) / 86400000) : null;
@@ -429,9 +498,13 @@ async function handleGuests(req, res, token) {
         }
       }
 
-      if (!pricing.quoted_total) {
+      if (!channel && !pricing.quoted_total) {
         priceNote = priceNote ||
           'No nightly rate was entered and the stay could not be priced automatically.';
+      }
+      if (channel) {
+        pricing = airbnbMoneyColumns();
+        priceNote = 'Airbnb collects payment. This stay is recorded at $0.';
       }
 
       const { data: booking, error: bErr } = await supabase
@@ -439,13 +512,19 @@ async function handleGuests(req, res, token) {
         .insert({
           guest_id: guest.id, check_in_date: body.check_in_date,
           check_out_date: body.check_out_date, num_guests: body.num_guests,
-          booking_source: body.booking_source, nightly_rate: body.nightly_rate,
+          booking_source: body.booking_source,
+          nightly_rate: channel ? 0 : body.nightly_rate,
           num_nights: nights, yale_pin_code: body.pin_code,
           welcome_note: body.welcome_note, status: 'confirmed',
           ...pricing,
         })
         .select('id').single();
-      if (bErr) throw bErr;
+      if (bErr) {
+        if (airbnbSchemaMissing(bErr)) {
+          return res.status(400).json({ error: AIRBNB_MIGRATION_ERROR });
+        }
+        throw bErr;
+      }
 
       await logAudit(auth.admin, 'created', 'guests', guest.id, `Created: ${body.first_name} ${body.last_name}`);
       return res.status(200).json({
@@ -461,13 +540,29 @@ async function handleGuests(req, res, token) {
     if (req.method === 'PUT') {
       const body = sanitizeGuest(req.body);
       if (!body.id) return res.status(400).json({ error: 'Guest ID required.' });
+      if (body.email) {
+        const owner = await findGuestByEmail(supabase, body.email);
+        if (owner && String(owner.id) !== String(body.id)) {
+          return res.status(409).json({
+            error: `That email already belongs to ${owner.customer_number || 'another guest'}.`,
+          });
+        }
+      }
+      const emailPatch = isDeliverableGuestEmail(body.email)
+        ? { email: body.email }
+        : {};
       await supabase.from('guests').update({
         first_name: body.first_name, last_name: body.last_name, phone: body.phone,
+        ...emailPatch,
         emergency_name: body.emergency_name, emergency_phone: body.emergency_phone,
         guest_notes: body.guest_notes, maintenance_notes: body.maintenance_notes,
         payment_notes: body.payment_notes, access_notes: body.access_notes,
         review_notes: body.review_notes, general_notes: body.general_notes,
       }).eq('id', body.id);
+      const sameName = await findGuestsByName(supabase, body.first_name, body.last_name, body.id);
+      for (const other of sameName) {
+        await enqueueNameDuplicate(supabase, body.id, other.id);
+      }
       await logAudit(auth.admin, 'updated', 'guests', body.id);
       return res.status(200).json({ success: true });
     }
@@ -494,7 +589,7 @@ async function handleBookings(req, res, token) {
       if (id) {
         const { data, error } = await supabase
           .from('bookings')
-          .select('*, guests(first_name, last_name, email, phone, door_pin)')
+          .select('*, guests(customer_number, first_name, last_name, email, phone, door_pin)')
           .eq('id', id)
           .single();
         if (error) throw error;
@@ -511,13 +606,14 @@ async function handleBookings(req, res, token) {
           door_pin:    data.guests?.door_pin || data.yale_pin_code || null,
           guest_email: data.guests?.email      || '',
           guest_phone: data.guests?.phone      || '',
+          customer_number: data.guests?.customer_number || '',
         };
         delete flat.guests;
         return res.status(200).json({ ...flat, booking: data });
       }
       let query = supabase
         .from('bookings')
-        .select('id, status, check_in_date, check_out_date, num_nights, num_guests, booking_source, total_amount, quoted_total, amount_received, balance_due, extra_charges, payment_method, payment_status, stripe_payment_link_url, request_id, created_at, guests(first_name, last_name, email, phone, door_pin)')
+        .select('id, status, check_in_date, check_out_date, num_nights, num_guests, booking_source, total_amount, quoted_total, amount_received, balance_due, extra_charges, payment_method, payment_status, stripe_payment_link_url, request_id, confirmation_id, created_at, guests(customer_number, first_name, last_name, email, phone, door_pin)')
         .order('check_in_date', { ascending: false });
       if (status) query = query.eq('status', status);
       if (year && month) {
@@ -563,6 +659,7 @@ async function handleBookings(req, res, token) {
         num_nights: b.num_nights, num_guests: b.num_guests,
         booking_source: b.booking_source,
         total_amount:  b.total_amount ?? b.quoted_total ?? null,
+        quoted_total:  b.quoted_total ?? null,
         amount_received: b.amount_received ?? null,
         balance_due:   b.balance_due ?? null,
         extra_charges: b.extra_charges ?? 0,
@@ -571,6 +668,7 @@ async function handleBookings(req, res, token) {
         request_id:    b.request_id ?? null,
         created_at:    b.created_at ?? null,
         guest_first: b.guests?.first_name || '—', guest_last: b.guests?.last_name || '',
+        customer_number: b.guests?.customer_number || '',
         guest_email: b.guests?.email || '', guest_phone: b.guests?.phone || '',
         door_pin:    b.guests?.door_pin || null,
       }));
@@ -721,12 +819,12 @@ async function handleBookings(req, res, token) {
         try {
           const { data: full } = await supabase
             .from('bookings')
-            .select('*, guests(first_name, last_name, email, phone, door_pin)')
+            .select('*, guests(customer_number, first_name, last_name, email, phone, door_pin)')
             .eq('id', id)
             .single();
 
           const g = full?.guests;
-          if (g?.email) {
+          if (isDeliverableGuestEmail(g?.email)) {
             const mail = await import('./_lib/email.js');
             const payload = { guest: g, booking: full };
 
@@ -1076,7 +1174,14 @@ function validateGuest(body) {
   const errors = [];
   if (!body.first_name)  errors.push('First name is required.');
   if (!body.last_name)   errors.push('Last name is required.');
-  if (!body.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email)) errors.push('Valid email is required.');
+  // Airbnb-channel bookings may omit email. The placeholder inbox is
+  // stripped later and stored as null. Any other booking still needs one.
+  const channel = isAirbnbSource(body.booking_source);
+  if (!channel && (!body.email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email))) {
+    errors.push('Valid email is required.');
+  } else if (body.email && !channel && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email)) {
+    errors.push('Valid email is required.');
+  }
   if (!body.check_in_date)  errors.push('Check-in date is required.');
   if (!body.check_out_date) errors.push('Check-out date is required.');
   if (!body.pin_code || !/^\d{4}$/.test(body.pin_code)) errors.push('Valid 4-digit PIN is required.');
@@ -1747,7 +1852,11 @@ async function handlePinReset(req, res, token) {
 
     if (error || !booking) return res.status(404).json({ error: 'Booking not found.' });
     const g = booking.guests;
-    if (!g?.email) return res.status(400).json({ error: 'No email on file for this guest.' });
+    if (!isDeliverableGuestEmail(g?.email)) {
+      return res.status(400).json({
+        error: 'No deliverable email on file. The shared Airbnb address is not used, and no reset was sent.',
+      });
+    }
 
     const cryptoMod = await import('crypto');
     const resetToken = cryptoMod.randomBytes(24).toString('hex');
@@ -1821,7 +1930,7 @@ function nightsBetween(checkIn, checkOut) {
   return Math.round((b - a) / 86400000);
 }
 
-async function priceNewBooking({ check_in_date, check_out_date, nightly_rate, discount_code }) {
+async function priceNewBooking({ check_in_date, check_out_date, nightly_rate, discount_code, booking_source }) {
   const { loadConfig, computeQuote } = await import('./pricing.js');
   const cfg = await loadConfig();
 
@@ -1846,6 +1955,10 @@ async function priceNewBooking({ check_in_date, check_out_date, nightly_rate, di
   if (quote?.unavailable) {
     return { error: quote.error, unavailable: true };
   }
+
+  // Airbnb already collected the money. Ignore a typed rate, the
+  // calendar, tax, and any discount — the stored stay is $0.
+  if (isAirbnbSource(booking_source)) return airbnbZeroPricing(nights);
 
   const typed    = Number(nightly_rate);
   const hasTyped = Number.isFinite(typed) && typed >= 0 && String(nightly_rate).trim() !== '';
@@ -1904,6 +2017,7 @@ async function handleNewBooking(req, res, token) {
     check_out_date: b.check_out_date,
     nightly_rate:  b.nightly_rate,
     discount_code: b.discount_code,
+    booking_source: b.booking_source,
   });
   if (priced.error) return res.status(400).json({ error: priced.error });
 
@@ -1914,10 +2028,19 @@ async function handleNewBooking(req, res, token) {
     let guestId = b.guest_id || null;
     let guestRow = null;
 
+    const channel = isAirbnbSource(b.booking_source);
+
     if (guestId) {
       const { data, error } = await supabase
         .from('guests').select('*').eq('id', guestId).single();
       if (error || !data) return res.status(404).json({ error: 'That guest no longer exists.' });
+      // The shared inbox is one row. Attaching another Airbnb stay to
+      // it would give every Airbnb guest the same portal login.
+      if (channel && isPlaceholderGuestEmail(data.email)) {
+        return res.status(400).json({
+          error: 'That guest uses the shared Airbnb address, so another stay would share one portal login. Enter them as a new guest and leave email blank.',
+        });
+      }
       guestRow = data;
       // A door code typed here belongs to the guest, so it replaces
       // theirs everywhere rather than only on this stay.
@@ -1926,31 +2049,64 @@ async function handleNewBooking(req, res, token) {
         guestRow.door_pin = b.door_pin;
       }
     } else {
-      if (!b.first_name || !b.last_name || !b.email) {
-        return res.status(400).json({ error: 'A new guest needs a first name, last name and email.' });
+      if (!b.first_name || !b.last_name) {
+        return res.status(400).json({ error: 'A new guest needs a first name and last name.' });
       }
-      const { data, error } = await supabase
-        .from('guests')
-        .upsert({
-          first_name: b.first_name, last_name: b.last_name,
-          email: b.email, phone: b.phone || null,
+      const resolved = resolveGuestEmail(b.email, { airbnbChannel: channel });
+      if (resolved.error) return res.status(400).json({ error: resolved.error });
+
+      const saved = await saveGuest(supabase, {
+        first_name: b.first_name,
+        last_name: b.last_name,
+        email: resolved.email,
+        phone: b.phone || null,
+        extra: {
           emergency_name: b.emergency_name || null,
           emergency_phone: b.emergency_phone || null,
           pin_code: b.door_pin || null,
           door_pin: b.door_pin || null,
-          pin_created_at: new Date().toISOString(),
+          pin_created_at: b.door_pin ? new Date().toISOString() : null,
           is_active: true,
-        }, { onConflict: 'email' })
-        .select('*').single();
-      if (error) throw error;
-      guestRow = data;
-      guestId  = data.id;
+        },
+      });
+      if (saved.error) {
+        if (airbnbSchemaMissing(saved.error)) {
+          return res.status(400).json({ error: AIRBNB_MIGRATION_ERROR });
+        }
+        throw saved.error;
+      }
+      guestRow = saved.guest;
+      guestId  = saved.guest.id;
+      if (saved.reused) {
+        const reusePatch = {};
+        if (!guestRow.is_active) reusePatch.is_active = true;
+        if (b.door_pin && b.door_pin !== guestRow.door_pin) reusePatch.door_pin = b.door_pin;
+        if (Object.keys(reusePatch).length) {
+          await supabase.from('guests').update(reusePatch).eq('id', guestId);
+          Object.assign(guestRow, reusePatch);
+        }
+      }
     }
 
-    const deposit = b.deposit === 'half'
+    const deposit = channel
+      ? { deposit_amount: 0, balance_amount: 0 }
+      : b.deposit === 'half'
       ? { deposit_amount: round2(priced.total * 0.5),
           balance_amount: round2(priced.total - round2(priced.total * 0.5)) }
       : { deposit_amount: 0, balance_amount: priced.total };
+
+    const money = channel ? airbnbMoneyColumns() : {
+      nightly_rate:    priced.nightly_rate,
+      quoted_subtotal: priced.subtotal,
+      quoted_discount: priced.discount,
+      discount_code:   b.discount_code || null,
+      quoted_tax:      priced.tax,
+      quoted_total:    priced.total,
+      total_amount:    priced.total,
+      tax_breakdown:   priced.tax_components,
+      balance_due:     priced.total,
+      payment_status:  'pending',
+    };
 
     const { data: booking, error: bErr } = await supabase
       .from('bookings')
@@ -1963,23 +2119,20 @@ async function handleNewBooking(req, res, token) {
         booking_source:  b.booking_source || 'direct',
         status:          'confirmed',
         // The rate the GUEST pays. The standard rate lives in
-        // quoted_subtotal and is never shown to them.
-        nightly_rate:    priced.nightly_rate,
-        quoted_subtotal: priced.subtotal,
-        quoted_discount: priced.discount,
-        discount_code:   b.discount_code || null,
-        quoted_tax:      priced.tax,
-        quoted_total:    priced.total,
-        total_amount:    priced.total,
-        tax_breakdown:   priced.tax_components,
-        balance_due:     priced.total,
-        payment_status:  'pending',
+        // quoted_subtotal and is never shown to them. An Airbnb
+        // channel stay replaces this whole block with zeros.
+        ...money,
         welcome_note:    b.welcome_note || null,
         yale_pin_code:   guestRow?.door_pin || null,
         ...deposit,
       })
       .select('id').single();
-    if (bErr) throw bErr;
+    if (bErr) {
+      if (airbnbSchemaMissing(bErr)) {
+        return res.status(400).json({ error: AIRBNB_MIGRATION_ERROR });
+      }
+      throw bErr;
+    }
 
     // Human-readable numbers, same sequence the public form uses.
     try {
@@ -2001,7 +2154,9 @@ async function handleNewBooking(req, res, token) {
       table_name: 'bookings',
       record_id: booking.id,
       notes: `${guestRow.first_name} ${guestRow.last_name}, ${b.check_in_date} to ${b.check_out_date}, ` +
-             `${priced.nights} nights at ${priced.nightly_rate}/night, total ${priced.total}`,
+             (channel
+               ? `${priced.nights} nights, Airbnb collected payment, total 0`
+               : `${priced.nights} nights at ${priced.nightly_rate}/night, total ${priced.total}`),
     });
 
     return res.status(200).json({
@@ -2014,6 +2169,131 @@ async function handleNewBooking(req, res, token) {
     console.error('[new-booking]', err);
     return res.status(500).json({ error: err.message });
   }
+}
+
+// Date and guest-count edits on an Airbnb-channel stay. The pricing
+// engine is not asked, so it cannot put a rate, tax, deposit, or
+// balance back onto a stay Airbnb already collected.
+async function saveAirbnbChannelEdit(res, {
+  auth, before, booking_id, newIn, newOut, newGuests, note, notify_guest, preview,
+}) {
+  const nights = nightsBetween(newIn, newOut);
+  const fmt = (d) => new Date(d + 'T00:00:00').toLocaleDateString('en-US',
+    { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  const changes = [];
+  if (newIn !== before.check_in_date) {
+    changes.push({ field: 'Check-in', from: fmt(before.check_in_date), to: fmt(newIn) });
+  }
+  if (newOut !== before.check_out_date) {
+    changes.push({ field: 'Check-out', from: fmt(before.check_out_date), to: fmt(newOut) });
+  }
+  if (newGuests !== before.num_guests) {
+    changes.push({ field: 'Guests', from: String(before.num_guests), to: String(newGuests) });
+  }
+  if (nights !== before.num_nights) {
+    changes.push({ field: 'Nights', from: String(before.num_nights ?? ''), to: String(nights) });
+  }
+  if (before.discount_code) {
+    changes.push({ field: 'Discount', from: before.discount_code, to: 'None' });
+  }
+  const oldTotal = Number(before.quoted_total ?? before.total_amount ?? 0);
+  if (oldTotal > 0.009) {
+    changes.push({ field: 'Total', from: `$${oldTotal.toFixed(2)}`, to: '$0.00' });
+  }
+  if (!changes.length) {
+    return res.status(400).json({ error: 'Nothing was changed.' });
+  }
+
+  const summary = {
+    preview: true,
+    airbnb_channel: true,
+    changes,
+    new_total: 0,
+    new_owed: 0,
+    amount_received: Number(before.amount_received || 0),
+    balance_due: 0,
+    overpaid: 0,
+    nights,
+  };
+  if (preview) return res.status(200).json(summary);
+
+  const update = {
+    check_in_date: newIn,
+    check_out_date: newOut,
+    num_guests: newGuests,
+    num_nights: nights,
+    ...airbnbMoneyColumns(),
+    updated_at: new Date().toISOString(),
+  };
+  let { error: updErr } = await supabase.from('bookings').update(update).eq('id', booking_id);
+  if (updErr && airbnbSchemaMissing(updErr)) {
+    // The new status is not allowed until the migration runs. Still
+    // keep every amount at zero and leave the old status in place.
+    const { payment_status, ...rest } = update;
+    ({ error: updErr } = await supabase.from('bookings').update({
+      ...rest,
+      payment_status: before.payment_status || 'pending',
+    }).eq('id', booking_id));
+  }
+  if (updErr) {
+    if (updErr.code === '23P01') {
+      return res.status(409).json({
+        error: 'Those dates clash with a booking that is already confirmed.',
+      });
+    }
+    throw updErr;
+  }
+
+  await logAudit(auth.admin, 'update', 'bookings', booking_id,
+    'Airbnb booking changed (payment stays $0) — ' +
+    changes.map(c => `${c.field}: ${c.from} → ${c.to}`).join('; ') +
+    (note ? ` (${note})` : ''));
+
+  let emailed = null;
+  if (notify_guest && !isDeliverableGuestEmail(before.guests?.email)) {
+    emailed = 'No guest email on file — nothing sent.';
+  } else if (notify_guest && isDeliverableGuestEmail(before.guests?.email)) {
+    try {
+      const { sendBookingChanged, sendToParty } = await import('./_lib/email.js');
+      const fan = await sendToParty(sendBookingChanged, {
+        guest: before.guests,
+        booking: {
+          ...before,
+          check_in_date: newIn,
+          check_out_date: newOut,
+          num_guests: newGuests,
+          quoted_total: 0,
+          payment_status: 'external',
+          collected_by: 'airbnb',
+        },
+        changes,
+        note,
+        balance_due: 0,
+        overpaid: 0,
+        amount_received: 0,
+      });
+      const sent = fan?.primary;
+      const extras = (fan?.additional || []).filter(r => r.success).length;
+      emailed = sent?.skipped
+        ? 'No guest email on file — nothing sent.'
+        : sent?.success
+          ? `Emailed ${before.guests.email}` + (extras ? ` and ${extras} additional guest(s)` : '')
+          : `Email failed: ${sent?.error || 'unknown'}`;
+    } catch (mailErr) {
+      console.error('[edit-booking] email failed:', mailErr.message);
+      emailed = `Email failed: ${mailErr.message}`;
+    }
+  }
+
+  return res.status(200).json({
+    success: true,
+    airbnb_channel: true,
+    changes,
+    emailed,
+    new_total: 0,
+    balance_due: 0,
+    overpaid: 0,
+  });
 }
 
 async function handleEditBooking(req, res, token) {
@@ -2105,6 +2385,12 @@ async function handleEditBooking(req, res, token) {
                  `${who ? ' — ' + who : ''}${c.confirmation_id ? ', ' + c.confirmation_id : ''}).`,
         });
       }
+    }
+
+    if (isAirbnbChannelBooking(before)) {
+      return await saveAirbnbChannelEdit(res, {
+        auth, before, booking_id, newIn, newOut, newGuests, note, notify_guest, preview,
+      });
     }
 
     // Re-price using the same engine the booking form uses, so an edited
@@ -2223,7 +2509,9 @@ async function handleEditBooking(req, res, token) {
 
     // Tell the guest what moved.
     let emailed = null;
-    if (notify_guest && before.guests?.email) {
+    if (notify_guest && !isDeliverableGuestEmail(before.guests?.email)) {
+      emailed = 'No guest email on file — nothing sent.';
+    } else if (notify_guest && isDeliverableGuestEmail(before.guests?.email)) {
       try {
         const { sendBookingChanged, sendToParty } = await import('./_lib/email.js');
         // Changed dates matter to everyone travelling, so this goes to
@@ -2281,7 +2569,11 @@ async function handleResendEmail(req, res, token) {
     if (error || !booking) return res.status(404).json({ error: 'Booking not found.' });
 
     const g = booking.guests;
-    if (!g?.email) return res.status(400).json({ error: 'No email on file for this guest.' });
+    if (!isDeliverableGuestEmail(g?.email)) {
+      return res.status(400).json({
+        error: 'No deliverable email on file. The shared Airbnb address is not emailed.',
+      });
+    }
 
     const mail = await import('./_lib/email.js');
 
@@ -2394,6 +2686,11 @@ async function handleParty(req, res, token) {
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(email)) {
         return res.status(400).json({ error: 'Enter a valid email address.' });
       }
+      if (isPlaceholderGuestEmail(email)) {
+        return res.status(400).json({
+          error: 'That address is the shared Airbnb inbox. It is not saved and will not be emailed.',
+        });
+      }
 
       // The booking must exist, and we need the primary guest's address
       // so the same person is not added twice under two hats.
@@ -2412,18 +2709,39 @@ async function handleParty(req, res, token) {
         });
       }
 
-      const { data, error } = await supabase
+      const linked = await resolveAdditionalPerson(supabase, {
+        first_name: firstName, last_name: lastName, email, phone,
+      });
+      if (linked.guest && String(linked.guest.id) === String(booking.guest_id)) {
+        return res.status(409).json({
+          error: `That email is already ${linked.guest.customer_number || 'the primary guest'} on this booking.`,
+        });
+      }
+
+      const partyRow = {
+        booking_id: bookingId,
+        first_name: firstName,
+        last_name:  lastName,
+        email,
+        phone,
+        added_by:   'admin',
+      };
+      if (linked.guest?.id) partyRow.guest_id = linked.guest.id;
+
+      let { data, error } = await supabase
         .from('booking_guests')
-        .insert({
-          booking_id: bookingId,
-          first_name: firstName,
-          last_name:  lastName,
-          email,
-          phone,
-          added_by:   'admin',
-        })
+        .insert(partyRow)
         .select('id, first_name, last_name, email, phone, receives_email, added_by, created_at')
         .single();
+
+      if (error && (error.code === 'PGRST204' || /guest_id/i.test(error.message || ''))) {
+        delete partyRow.guest_id;
+        ({ data, error } = await supabase
+          .from('booking_guests')
+          .insert(partyRow)
+          .select('id, first_name, last_name, email, phone, receives_email, added_by, created_at')
+          .single());
+      }
 
       if (notReady(error)) {
         return res.status(503).json({
@@ -2487,5 +2805,210 @@ async function handleParty(req, res, token) {
   } catch (err) {
     console.error('[admin/party]', err);
     return res.status(500).json({ error: 'Could not update the guest list.' });
+  }
+}
+
+// ════════════════════════════════════
+// PORTAL SIGN-INS
+// Guest portal login attempts, newest first. The table is created by
+// db/airbnb-and-portal-signins.sql. Until that runs, this returns an
+// empty list and says so — it does not invent history.
+// ════════════════════════════════════
+async function handlePortalSignIns(req, res, token) {
+  const auth = await validateAdminToken(token, 'family_admin');
+  if (auth.error) return res.status(auth.status).json({ error: auth.error });
+  if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed.' });
+
+  // Commas and filter metacharacters would break the PostgREST `or` list.
+  const raw = String(req.query.q || '').trim().slice(0, 80);
+  const q = raw.replace(/[%_,()*]/g, '');
+
+  try {
+    let query = supabase
+      .from('portal_sign_in_attempts')
+      .select('id, created_at, success, failure_reason, customer_number, guest_name, attempted_last_name, reservation_number, ip_address, user_agent')
+      .order('created_at', { ascending: false })
+      .limit(300);
+
+    if (q) {
+      query = query.or(
+        `guest_name.ilike.%${q}%,attempted_last_name.ilike.%${q}%,reservation_number.ilike.%${q}%,customer_number.ilike.%${q}%`
+      );
+    }
+
+    let { data, error } = await query;
+    if (error && /customer_number/i.test(error.message || '')) {
+      let retry = supabase
+        .from('portal_sign_in_attempts')
+        .select('id, created_at, success, failure_reason, guest_name, attempted_last_name, reservation_number, ip_address, user_agent')
+        .order('created_at', { ascending: false })
+        .limit(300);
+      if (q) {
+        retry = retry.or(
+          `guest_name.ilike.%${q}%,attempted_last_name.ilike.%${q}%,reservation_number.ilike.%${q}%`
+        );
+      }
+      const second = await retry;
+      data = second.data;
+      error = second.error;
+    }
+    if (error) {
+      const missing = error.code === '42P01' || error.code === 'PGRST205'
+        || /portal_sign_in_attempts/i.test(error.message || '');
+      if (missing) {
+        return res.status(200).json({
+          setup_required: true,
+          attempts: [],
+          message: 'Sign-in history starts after db/airbnb-and-portal-signins.sql is applied. Nothing older than that is recorded.',
+        });
+      }
+      throw error;
+    }
+
+    return res.status(200).json({ attempts: data || [], setup_required: false });
+  } catch (err) {
+    console.error('[admin/portal-signins]', err.message);
+    return res.status(500).json({ error: 'Could not load portal sign-ins.' });
+  }
+}
+
+// ════════════════════════════════════
+// POSSIBLE DUPLICATE GUESTS
+// Same name, different or blank email. One tap keeps a customer
+// number and moves the other person's stays onto it, or dismisses
+// the pair so it does not come back.
+// ════════════════════════════════════
+async function handleDuplicateGuests(req, res, token) {
+  const auth = await validateAdminToken(token, 'family_admin');
+  if (auth.error) return res.status(auth.status).json({ error: auth.error });
+
+  const notReady = (error) =>
+    error && (error.code === '42P01' || error.code === 'PGRST205'
+      || /guest_duplicate_reviews/i.test(error.message || ''));
+
+  try {
+    if (req.method === 'GET') {
+      const { data, error } = await supabase
+        .from('guest_duplicate_reviews')
+        .select('id, created_at, guest_a_id, guest_b_id')
+        .eq('status', 'open')
+        .order('created_at', { ascending: true })
+        .limit(100);
+      if (notReady(error)) {
+        return res.status(200).json({
+          setup_required: true,
+          pairs: [],
+          message: 'Possible duplicates appear after db/airbnb-and-portal-signins.sql is applied.',
+        });
+      }
+      if (error) throw error;
+
+      const ids = [...new Set((data || []).flatMap(r => [r.guest_a_id, r.guest_b_id]))];
+      let guests = [];
+      let bookings = [];
+      if (ids.length) {
+        const gRes = await supabase
+          .from('guests')
+          .select('id, customer_number, first_name, last_name, email, phone')
+          .in('id', ids);
+        if (gRes.error) throw gRes.error;
+        guests = gRes.data || [];
+        const bRes = await supabase
+          .from('bookings')
+          .select('id, guest_id, confirmation_id, request_id, check_in_date, check_out_date, status')
+          .in('guest_id', ids)
+          .order('check_in_date', { ascending: false });
+        if (bRes.error) throw bRes.error;
+        bookings = bRes.data || [];
+      }
+
+      const byId = new Map(guests.map(g => [g.id, g]));
+      const shape = (id) => {
+        const g = byId.get(id);
+        if (!g) return null;
+        const stays = bookings.filter(b => b.guest_id === id).slice(0, 6).map(b => ({
+          id: b.id,
+          number: b.confirmation_id || b.request_id || '',
+          check_in_date: b.check_in_date,
+          check_out_date: b.check_out_date,
+          status: b.status,
+        }));
+        return { ...g, bookings: stays };
+      };
+
+      const pairs = (data || []).map(row => {
+        const a = shape(row.guest_a_id);
+        const b = shape(row.guest_b_id);
+        if (!a || !b) return null;
+        const [left, right] = [a, b].sort((x, y) =>
+          String(x.customer_number || '').localeCompare(String(y.customer_number || '')));
+        return { id: row.id, created_at: row.created_at, left, right };
+      }).filter(Boolean);
+
+      return res.status(200).json({ pairs, setup_required: false });
+    }
+
+    if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed.' });
+
+    const { id, action, keep_guest_id } = req.body || {};
+    if (!id) return res.status(400).json({ error: 'id is required.' });
+
+    const { data: review, error: loadErr } = await supabase
+      .from('guest_duplicate_reviews')
+      .select('id, guest_a_id, guest_b_id, status')
+      .eq('id', id)
+      .single();
+    if (notReady(loadErr)) {
+      return res.status(400).json({ error: 'Run db/airbnb-and-portal-signins.sql before reviewing duplicates.' });
+    }
+    if (loadErr || !review) return res.status(404).json({ error: 'That pair is no longer in the queue.' });
+    if (review.status !== 'open') {
+      return res.status(409).json({ error: 'That pair was already reviewed.' });
+    }
+
+    if (action === 'dismiss') {
+      const { error } = await supabase.from('guest_duplicate_reviews').update({
+        status: 'dismissed',
+        resolved_at: new Date().toISOString(),
+        resolved_by: auth.admin.email,
+      }).eq('id', id);
+      if (error) throw error;
+      await logAudit(auth.admin, 'updated', 'guests', review.guest_a_id,
+        `Not a duplicate: guests ${review.guest_a_id} and ${review.guest_b_id} stay separate.`);
+      return res.status(200).json({ success: true });
+    }
+
+    if (action !== 'merge') return res.status(400).json({ error: 'Unknown action.' });
+    const ids = [review.guest_a_id, review.guest_b_id];
+    if (!ids.includes(keep_guest_id)) {
+      return res.status(400).json({ error: 'Keep one of the two customer numbers shown.' });
+    }
+    const dropId = ids.find(g => g !== keep_guest_id);
+    const merged = await mergeGuests(supabase, { keepId: keep_guest_id, dropId });
+    if (merged.error) return res.status(400).json({ error: merged.error });
+
+    await supabase.from('guest_duplicate_reviews').update({
+      status: 'merged',
+      resolved_at: new Date().toISOString(),
+      resolved_by: auth.admin.email,
+      kept_guest_id: keep_guest_id,
+    }).eq('id', id);
+
+    const keptNo = merged.kept.customer_number || keep_guest_id;
+    const dropNo = merged.dropped.customer_number || dropId;
+    const pinNote = merged.copiedPin
+      ? ` Portal PIN copied from ${dropNo} because ${keptNo} had none.`
+      : ` Portal login remains the PIN on ${keptNo}.`;
+    await logAudit(auth.admin, 'updated', 'guests', keep_guest_id,
+      `Merged ${dropNo} into ${keptNo}. ${keptNo} is the surviving customer number. Stays, chats, and portal sign-ins moved.${pinNote}`);
+
+    return res.status(200).json({
+      success: true,
+      customer_number: keptNo,
+      copied_pin: merged.copiedPin,
+    });
+  } catch (err) {
+    console.error('[admin/duplicate-guests]', err.message);
+    return res.status(500).json({ error: 'Could not update that duplicate pair.' });
   }
 }

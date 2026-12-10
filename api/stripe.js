@@ -30,6 +30,8 @@
  */
 
 import { createClient } from '@supabase/supabase-js';
+import { isAirbnbChannelBooking, isDeliverableGuestEmail } from './_lib/airbnb.js';
+import { redactCustomerNumber } from './_lib/guest-identity.js';
 
 const STRIPE_SECRET_KEY     = process.env.STRIPE_SECRET_KEY;
 const STRIPE_WEBHOOK_SECRET = process.env.STRIPE_WEBHOOK_SECRET;
@@ -157,7 +159,7 @@ export default async function handler(req, res) {
     }
   } catch (err) {
     console.error(`[stripe/${action}]`, err.message);
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ error: redactCustomerNumber(err.message) });
   }
 }
 
@@ -228,12 +230,21 @@ export async function buildPaymentLink({
       id, request_id, check_in_date, check_out_date, num_nights,
       total_amount, quoted_total, deposit_amount, balance_amount,
       balance_due_date, security_deposit, payment_status,
+      booking_source, amount_received, stripe_payment_link_url,
       guests(first_name, last_name, email)
     `)
     .eq('id', booking_id)
     .single();
 
   if (error || !booking) return { status: 404, body: { error: 'Booking not found.' } };
+
+  // Airbnb collected this stay. Do not create a Stripe link or email
+  // a payment request, including one-off fees.
+  if (isAirbnbChannelBooking(booking)) {
+    return { status: 400, body: {
+      error: 'Airbnb collected payment for this stay. No payment link is sent.',
+    } };
+  }
 
   // Work out what to charge. Bookings taken through the website store
   // quoted_total / deposit_amount / balance_amount; older ones only have
@@ -259,6 +270,11 @@ export async function buildPaymentLink({
   }
 
   const guest        = booking.guests;
+  if (!isDeliverableGuestEmail(guest?.email)) {
+    return { status: 400, body: {
+      error: 'No deliverable email on file, so no payment link was created.',
+    } };
+  }
   const amountCents  = Math.round(parseFloat(amount) * 100);
   const refundPolicy = getRefundPolicy(booking.check_in_date);
   const typeLabel    = payment_type === 'deposit' ? 'Deposit (50%)'
@@ -774,7 +790,7 @@ async function handleWebhook(req, res) {
 
             // Only a confirmed reservation can set up an account, because
             // the confirmation number is one of the two identity checks.
-            if (g?.email && !full.account_email_sent_at && full.confirmation_id) {
+            if (isDeliverableGuestEmail(g?.email) && !full.account_email_sent_at && full.confirmation_id) {
               const mail = await import('./_lib/email.js');
               const returning = !!g.activated_at;
               let sent;
@@ -811,7 +827,7 @@ async function handleWebhook(req, res) {
               } else {
                 console.error('[stripe/webhook] Guest email failed:', sent?.error);
               }
-            } else if (g?.email && !full?.confirmation_id) {
+            } else if (isDeliverableGuestEmail(g?.email) && !full?.confirmation_id) {
               console.log(`[stripe/webhook] Skipping account email for ${bookingId} — no confirmation number yet`);
             }
           } catch (acctErr) {
