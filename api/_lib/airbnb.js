@@ -10,18 +10,21 @@
  * nothing received, no Stripe link).
  */
 
-export const AIRBNB_PLACEHOLDER_EMAIL = 'airbnb@generationsgetawayfl.com';
+// The placeholder rule lives in one shared file so the admin
+// dashboard (browser) and the API use exactly the same check.
+import {
+  AIRBNB_PLACEHOLDER_DOMAINS,
+  normalizeEmail,
+  isPlaceholderGuestEmail,
+} from '../../js/airbnb-placeholder.js';
 
-export function normalizeEmail(email) {
-  return String(email || '').trim().toLowerCase();
-}
+export { AIRBNB_PLACEHOLDER_DOMAINS, normalizeEmail, isPlaceholderGuestEmail };
+
+/** The original exact placeholder address. The check is wider; see js/airbnb-placeholder.js. */
+export const AIRBNB_PLACEHOLDER_EMAIL = 'airbnb@generationsgetawayfl.com';
 
 export function isAirbnbSource(source) {
   return String(source || '').trim().toLowerCase() === 'airbnb';
-}
-
-export function isPlaceholderGuestEmail(email) {
-  return normalizeEmail(email) === AIRBNB_PLACEHOLDER_EMAIL;
 }
 
 /** An address we may send a guest email to. Blank and the shared inbox are not. */
