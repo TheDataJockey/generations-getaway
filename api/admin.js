@@ -198,6 +198,7 @@ async function route(req, res) {
     case 'edit-booking':     return handleEditBooking(req, res, token);
     case 'new-booking':      return handleNewBooking(req, res, token);
     case 'resend-email':     return handleResendEmail(req, res, token);
+    case 'send-confirmation': return handleSendConfirmation(req, res, token);
     case 'party':            return handleParty(req, res, token);
     case 'portal-signins':   return handlePortalSignIns(req, res, token);
     case 'duplicate-guests': return handleDuplicateGuests(req, res, token);
@@ -615,6 +616,8 @@ async function handleBookings(req, res, token) {
           customer_number: data.guests?.customer_number || '',
         };
         delete flat.guests;
+        const hist = await confirmationHistory(id);
+        flat.confirmation_email_sent_at = hist.last_sent_at;
         return res.status(200).json({ ...flat, booking: data });
       }
       let query = supabase
@@ -2154,6 +2157,20 @@ async function handleNewBooking(req, res, token) {
       console.error('[new-booking] id generation failed:', idErr.message);
     }
 
+    // Add Booking checkbox. The booking is already saved; an email
+    // problem is reported back, never turned into a failed booking.
+    // Runs after the reservation number is assigned so the email has it.
+    let confirmation = null;
+    if (b.send_confirmation === true) {
+      try {
+        const r = await sendStayConfirmationForBooking(booking.id, auth.admin, { trigger: 'Add Booking' });
+        confirmation = { requested: true, success: r.success, message: r.success ? r.emailed : r.error };
+      } catch (mailErr) {
+        console.error('[new-booking] confirmation email failed:', mailErr.message);
+        confirmation = { requested: true, success: false, message: 'The confirmation email could not be sent.' };
+      }
+    }
+
     await supabase.from('audit_logs').insert({
       admin_email: auth.admin.email,
       action: 'booking_created_manually',
@@ -2170,6 +2187,7 @@ async function handleNewBooking(req, res, token) {
       booking_id: booking.id,
       guest_id: guestId,
       pricing: priced,
+      confirmation,
     });
   } catch (err) {
     console.error('[new-booking]', err);
@@ -2630,6 +2648,105 @@ async function handleResendEmail(req, res, token) {
   } catch (err) {
     console.error('[resend-email]', err);
     return res.status(500).json({ error: 'Could not resend the email.', detail: err.message });
+  }
+}
+
+// ════════════════════════════════════
+// SEND STAY CONFIRMATION
+// Emails the primary guest "Your stay is confirmed" with the
+// reservation number, dates, guests, total, what is owed, and how to
+// sign in to the guest portal (last name + PIN; no PIN is printed).
+//
+// Used two ways:
+//   POST resource=send-confirmation { booking_id }   (existing booking)
+//   new-booking create with send_confirmation: true  (Add Booking checkbox)
+//
+// Rules enforced here, on the server:
+//   - blank or Airbnb-placeholder guest email  -> nothing sent
+//   - Airbnb-channel stay                     -> nothing sent
+//   - cancelled / declined booking            -> nothing sent
+//   - no Stripe payment link is ever created; an existing one is shown
+// Recorded in audit_logs (action booking_confirmation_sent). No new
+// column: bookings.account_email_sent_at is the Stripe webhook's
+// once-only guard for the account-setup email, so writing it here
+// would stop that email going out after the deposit.
+// ════════════════════════════════════
+const CONFIRMATION_AUDIT_ACTION = 'booking_confirmation_sent';
+
+async function confirmationHistory(bookingId) {
+  try {
+    const { data, error } = await supabase
+      .from('audit_logs')
+      .select('created_at')
+      .eq('action', CONFIRMATION_AUDIT_ACTION)
+      .eq('record_id', bookingId)
+      .order('created_at', { ascending: false })
+      .limit(1);
+    if (error) return { count_known: false, last_sent_at: null };
+    return { count_known: true, last_sent_at: data?.[0]?.created_at || null };
+  } catch {
+    return { count_known: false, last_sent_at: null };
+  }
+}
+
+async function sendStayConfirmationForBooking(bookingId, admin, { trigger }) {
+  const { data: booking, error } = await supabase
+    .from('bookings')
+    .select('*, guests(id, first_name, last_name, email)')
+    .eq('id', bookingId)
+    .single();
+  if (error || !booking) return { status: 404, success: false, error: 'Booking not found.' };
+
+  const g = booking.guests;
+  const ref = booking.confirmation_id || booking.request_id || booking.id;
+
+  if (isAirbnbChannelBooking(booking)) {
+    return { status: 400, success: false, skipped: true,
+      error: 'Airbnb bookings are not emailed. Airbnb handles guest communication.' };
+  }
+  if (['cancelled', 'declined'].includes(String(booking.status || '').toLowerCase())) {
+    return { status: 400, success: false, skipped: true,
+      error: 'This booking is cancelled, so no confirmation was sent.' };
+  }
+  if (!isDeliverableGuestEmail(g?.email)) {
+    return { status: 400, success: false, skipped: true,
+      error: 'No deliverable email on file. The shared Airbnb address is not emailed.' };
+  }
+
+  const before = await confirmationHistory(bookingId);
+  const mail = await import('./_lib/email.js');
+  const sent = await mail.sendStayConfirmation({ guest: g, booking });
+
+  if (sent?.success) {
+    await logAudit(admin, CONFIRMATION_AUDIT_ACTION, 'bookings', bookingId,
+      `Stay confirmation ${before.last_sent_at ? 'resent' : 'sent'} to ${g.email} (${ref}, via ${trigger})` +
+      (sent.redirected_to_kyle ? ' — preview deployment, redirected to Kyle' : ''));
+    return { status: 200, success: true, sent_to: g.email,
+      emailed: `${before.last_sent_at ? 'Confirmation resent' : 'Confirmation sent'} to ${g.email}.`,
+      previously_sent_at: before.last_sent_at };
+  }
+
+  await logAudit(admin, 'booking_confirmation_failed', 'bookings', bookingId,
+    `Stay confirmation to ${g.email} not sent (${ref}, via ${trigger}): ${sent?.error || 'unknown'}`);
+  return { status: 502, success: false, skipped: !!sent?.skipped,
+    error: sent?.error || 'The email could not be sent.' };
+}
+
+async function handleSendConfirmation(req, res, token) {
+  const auth = await validateAdminToken(token, 'family_admin');
+  if (auth.error) return res.status(auth.status).json({ error: auth.error });
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed.' });
+
+  const { booking_id } = req.body || {};
+  if (!booking_id) return res.status(400).json({ error: 'booking_id is required.' });
+
+  try {
+    const r = await sendStayConfirmationForBooking(booking_id, auth.admin, { trigger: 'booking detail' });
+    const { status, ...body } = r;
+    return res.status(status).json(body);
+  } catch (err) {
+    console.error('[send-confirmation]', err);
+    return res.status(500).json({ error: 'Could not send the confirmation.', detail: err.message });
   }
 }
 
