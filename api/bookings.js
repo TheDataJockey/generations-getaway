@@ -27,6 +27,7 @@
 
 import { supabase } from './_lib/supabase.js';
 import { setCors } from './_lib/cors.js';
+import { isPlaceholderGuestEmail } from './_lib/airbnb.js';
 
 // ── Rate limit: max 10 SUBMITTED inquiries per IP per hour ──
 // Counts only successful submissions, not failed validation attempts,
@@ -111,6 +112,8 @@ export default async function handler(req, res) {
     if (!last_name?.trim())   fieldErrors.lastName  = 'Last name is required.';
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || ''))
                               fieldErrors.email     = 'Enter a valid email address.';
+    else if (isPlaceholderGuestEmail(email))
+                              fieldErrors.email     = 'Please use your own email address.';
     if (!check_in_date)       fieldErrors.checkIn   = 'Choose a check-in date.';
     if (!check_out_date)      fieldErrors.checkOut  = 'Choose a check-out date.';
     if (!num_guests || num_guests < 1 || num_guests > 4)

@@ -41,6 +41,8 @@
  * REQUIRES: RESEND_API_KEY environment variable in Vercel
  */
 
+import { isDeliverableGuestEmail, isPlaceholderGuestEmail } from './airbnb.js';
+
 const RESEND_API_KEY  = process.env.RESEND_API_KEY;
 const BASE_URL        = 'https://www.generationsgetawayfl.com';
 const PROPERTY_NAME   = 'Generations Getaway LLC';
@@ -125,6 +127,18 @@ function money(n) {
 }
 
 export async function sendEmail({ to, from, subject, html, text, reply_to }) {
+  // The shared Airbnb inbox is not a guest. Never deliver there, even
+  // if a caller forgot to check. Kyle's own address is not this one.
+  if (isPlaceholderGuestEmail(to)) {
+    console.warn('[email] Blocked a guest email to the shared Airbnb placeholder address');
+    return {
+      success: false,
+      skipped: true,
+      error: 'The shared Airbnb address is not a guest inbox, so nothing was sent.',
+    };
+  }
+  if (isPlaceholderGuestEmail(reply_to)) reply_to = undefined;
+
   if (!RESEND_API_KEY) {
     console.error('[email] RESEND_API_KEY not set');
     return { success: false, error: 'API key not configured' };
@@ -531,12 +545,14 @@ export async function sendBookingApproved({ guest, booking }) {
         <tr><td class="label">Check-In</td><td class="value">${formatDate(booking.check_in_date)} after 4:00 PM</td></tr>
         <tr><td class="label">Check-Out</td><td class="value">${formatDate(booking.check_out_date)} by 11:00 AM</td></tr>
         <tr><td class="label">Guests</td><td class="value">${booking.num_guests || 1}</td></tr>
-        ${booking.quoted_total != null ? `<tr><td class="label">Total</td><td class="value">${Number(booking.quoted_total) === 0 ? 'Complimentary' : money(booking.quoted_total)}</td></tr>` : ''}
-        ${deposit ? `<tr><td class="label">Deposit Due Now</td><td class="value">${deposit}</td></tr>` : ''}
-        ${balance ? `<tr><td class="label">Balance</td><td class="value">${balance}${booking.balance_due_date ? ` due ${formatDate(booking.balance_due_date)}` : ''}</td></tr>` : ''}
+        ${booking.quoted_total != null ? `<tr><td class="label">Total</td><td class="value">${booking.payment_status === 'external' ? 'Paid through Airbnb' : Number(booking.quoted_total) === 0 ? 'Complimentary' : money(booking.quoted_total)}</td></tr>` : ''}
+        ${booking.payment_status === 'external' ? '' : deposit ? `<tr><td class="label">Deposit Due Now</td><td class="value">${deposit}</td></tr>` : ''}
+        ${booking.payment_status === 'external' ? '' : balance ? `<tr><td class="label">Balance</td><td class="value">${balance}${booking.balance_due_date ? ` due ${formatDate(booking.balance_due_date)}` : ''}</td></tr>` : ''}
       </table>
     </div>
-    ${Number(booking.quoted_total) === 0 ? `
+    ${booking.payment_status === 'external' ? `
+    <p>Payment for this stay was collected by Airbnb. Nothing further is due to us.
+       We'll send your door code and arrival details a few days before you arrive.</p>` : Number(booking.quoted_total) === 0 ? `
     <p>No payment is required for this stay. We'll send your door code and
        arrival details a few days before you arrive.</p>` : `
     <p><strong>Next step:</strong> we will send a secure payment request for the
@@ -952,8 +968,10 @@ export async function sendBookingChanged({
                    color:#F4F7FB;font-size:13px;"><strong>${c.to}</strong></td>
       </tr>`).join('');
 
-  const moneyLine =
-    balance_due > 0
+  const airbnbPaid = booking?.payment_status === 'external' || booking?.collected_by === 'airbnb';
+  const moneyLine = airbnbPaid
+      ? `<p>Payment for this stay was collected by Airbnb. Nothing is due to us.</p>`
+      : balance_due > 0
       ? `<p><strong>Balance now due: ${money(balance_due)}</strong>${
           amount_received ? ` (${money(amount_received)} received so far)` : ''
         }. We will send a payment request shortly.</p>`
@@ -995,7 +1013,7 @@ export async function sendBookingChanged({
         <tr><td class="label">Check-In</td><td class="value">${formatDate(booking.check_in_date)} after 4:00 PM</td></tr>
         <tr><td class="label">Check-Out</td><td class="value">${formatDate(booking.check_out_date)} by 11:00 AM</td></tr>
         <tr><td class="label">Guests</td><td class="value">${booking.num_guests}</td></tr>
-        <tr><td class="label">Total</td><td class="value"><strong>${money(booking.quoted_total)}</strong></td></tr>
+        <tr><td class="label">Total</td><td class="value"><strong>${airbnbPaid ? 'Paid through Airbnb' : money(booking.quoted_total)}</strong></td></tr>
       </table>
     </div>
 
@@ -1010,7 +1028,8 @@ ${booking && booking.party_notice ? booking.party_notice : ''}</div></body></htm
 
   const text = `Your reservation${reference ? ` ${reference}` : ''} has been updated. `
     + (changes || []).map(c => `${c.field}: ${c.from} -> ${c.to}`).join('. ') + '. '
-    + (balance_due > 0 ? `Balance now due: ${money(balance_due)}.`
+    + (airbnbPaid ? 'Payment was collected by Airbnb. Nothing is due to us.'
+       : balance_due > 0 ? `Balance now due: ${money(balance_due)}.`
        : overpaid > 0 ? `You have overpaid by ${money(overpaid)}; we will refund it.`
        : 'No further payment needed.')
     + (note ? ` Note: ${note}` : '');
@@ -1107,7 +1126,15 @@ async function mayShareDoorCode() {
  * @returns {Promise<{primary:object, additional:Array}>}
  */
 export async function sendToParty(template, { guest, booking, ...rest }) {
-  const primary = await template({ guest, booking, ...rest });
+  // A missing address or the shared Airbnb inbox is not a failure of
+  // the mail provider. Callers that check `skipped` should not retry.
+  const primary = isDeliverableGuestEmail(guest?.email)
+    ? await template({ guest, booking, ...rest })
+    : {
+        success: false,
+        skipped: true,
+        error: 'No deliverable guest email, so nothing was sent.',
+      };
 
   const others = await additionalGuestsFor(booking?.id);
   if (!others.length) return { primary, additional: [] };
@@ -1135,6 +1162,10 @@ export async function sendToParty(template, { guest, booking, ...rest }) {
 
   const results = [];
   for (const person of others) {
+    if (!isDeliverableGuestEmail(person?.email)) {
+      results.push({ email: person?.email || '', success: false, skipped: true });
+      continue;
+    }
     try {
       /*
          The door code now lives on the guest. An additional guest is a

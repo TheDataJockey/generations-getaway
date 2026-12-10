@@ -736,6 +736,9 @@
       <button class="nav-item" data-page="guests">
         <span class="nav-icon">👤</span> Guest List
       </button>
+      <button class="nav-item" data-page="portal-signins">
+        <span class="nav-icon">🔑</span> Portal Sign-ins
+      </button>
 
       <div class="nav-section-label">Content</div>
       <button class="nav-item" data-page="knowledge">
@@ -1011,6 +1014,40 @@
     </div>
 
     <!-- ═══════════════════════════════
+         PAGE: PORTAL SIGN-INS
+         One list of guest-portal login attempts, newest first.
+         ═══════════════════════════════ -->
+    <div class="admin-page" id="page-portal-signins">
+      <div style="display:flex;gap:1rem;margin-bottom:0.8rem;flex-wrap:wrap;align-items:center;">
+        <input type="search" id="portalSigninFilter" class="form-control" style="max-width:320px;"
+               placeholder="Filter by guest or reservation" autocomplete="off"/>
+        <span id="portalSigninCount" style="font-size:0.75rem;color:var(--muted);"></span>
+      </div>
+      <p id="portalSigninNote" style="font-size:0.75rem;color:var(--muted);margin:0 0 1rem;line-height:1.6;">
+        Times are US Eastern. PINs are never stored. History starts once the sign-in table is in the database.
+      </p>
+      <div class="panel">
+        <div class="panel-body no-pad" style="overflow-x:auto;">
+          <table class="admin-table" id="portalSigninTable">
+            <thead>
+              <tr>
+                <th>When (ET)</th>
+                <th>Guest</th>
+                <th>Reservation</th>
+                <th>Result</th>
+                <th>IP</th>
+                <th>Device</th>
+              </tr>
+            </thead>
+            <tbody id="portalSigninBody">
+              <tr><td colspan="6" style="text-align:center;color:var(--muted);padding:2rem;">Loading...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══════════════════════════════
          PAGE: ADD / EDIT GUEST
          ═══════════════════════════════ -->
     <!-- ═══════════════════════════════
@@ -1063,6 +1100,10 @@
               <div class="form-group">
                 <label for="abEmail">Email *</label>
                 <input type="email" id="abEmail" class="form-control"/>
+                <p id="abEmailNote" hidden style="margin-top:0.35rem;font-size:0.68rem;color:var(--muted);line-height:1.6;">
+                  Optional for Airbnb. Leave it blank if you do not have the guest's own address.
+                  The shared inbox is not saved, is not emailed, and does not become one shared portal login.
+                </p>
               </div>
               <div class="form-group">
                 <label for="abPhone">Phone</label>
@@ -1131,6 +1172,11 @@
             </div>
           </div>
 
+          <p id="abAirbnbNote" hidden
+             style="margin:-0.4rem 0 1rem;font-size:0.75rem;color:var(--sky);line-height:1.6;">
+            Airbnb collects the money. Nightly rate, tax, deposit, balance, and the total
+            are $0. No balance due date and no payment link.
+          </p>
           <div id="abQuote"
                style="background:rgba(13,27,46,0.55);border:1px solid rgba(91,141,217,0.22);
                       border-radius:4px;padding:1.1rem 1.3rem;margin-bottom:1.4rem;
@@ -1559,6 +1605,10 @@
           if (data.role !== 'super_admin') {
             document.querySelector('[data-page="admin-users"]')?.remove();
           }
+          // Sign-in rows include guest names, reservation numbers and IPs.
+          if (data.role === 'maintenance') {
+            document.querySelector('[data-page="portal-signins"]')?.remove();
+          }
         }
       } catch { /* silently fail */ }
     }
@@ -1571,6 +1621,7 @@
       calendar:    'Availability <em>Calendar</em>',
       guests:      'Guest <em>Management</em>',
       'add-booking': 'New <em>Booking</em>',
+      'portal-signins': 'Portal <em>Sign-ins</em>',
       'add-guest': 'Edit <em>Guest</em>',
       knowledge:   'Knowledge <em>Base</em>',
       'chat-log':  'Chat <em>Log</em>',
@@ -1605,6 +1656,7 @@
         case 'admin-users': await loadAdminUsers(); break;
         case 'requests':      await loadRequests();     break;
         case 'add-booking':   await initAddBooking();    break;
+        case 'portal-signins': await loadPortalSignIns(); break;
       }
     }
 
@@ -1645,13 +1697,40 @@
         abGuests
           .slice()
           .sort((a, b) => (a.last_name || '').localeCompare(b.last_name || ''))
-          .map(g => `<option value="${h(g.id)}" data-pin="${h(g.door_pin || '')}">` +
+          .map(g => `<option value="${h(g.id)}" data-pin="${h(g.door_pin || '')}" data-email="${h(g.email || '')}">` +
                     `${h(g.first_name || '')} ${h(g.last_name || '')} — ${h(g.email || '')}` +
                     `</option>`).join('');
 
       abSetMode('returning');
-      abQuoteRefresh();
+      abApplySource();
     };
+
+    function abIsAirbnb() {
+      return document.getElementById('abSource').value === 'airbnb';
+    }
+
+    /* Lock money the moment Airbnb is chosen, and unlock it for any
+       other source. The server prices the same way, so a typed rate
+       cannot be saved onto an Airbnb stay. */
+    function abApplySource() {
+      const airbnb = abIsAirbnb();
+      const nightly = document.getElementById('abNightly');
+      const deposit = document.getElementById('abDeposit');
+      const emailLabel = document.querySelector('label[for="abEmail"]');
+      document.getElementById('abAirbnbNote').hidden = !airbnb;
+      document.getElementById('abEmailNote').hidden = !airbnb;
+      nightly.disabled = airbnb;
+      deposit.disabled = airbnb;
+      if (airbnb) {
+        nightly.value = '0';
+        deposit.value = 'none';
+        if (emailLabel) emailLabel.textContent = 'Email';
+      } else {
+        if (nightly.value === '0') nightly.value = '';
+        if (emailLabel) emailLabel.textContent = 'Email *';
+      }
+      abQuoteRefresh();
+    }
 
     function abSetMode(mode) {
       abMode = mode;
@@ -1676,7 +1755,9 @@
 
       if (!checkIn || !checkOut) {
         abPricing = null;
-        box.innerHTML = 'Choose dates to see the stay priced.';
+        box.innerHTML = abIsAirbnb()
+          ? 'Airbnb collects payment. Choose dates and this stay will be saved at $0.00.'
+          : 'Choose dates to see the stay priced.';
         return;
       }
 
@@ -1690,6 +1771,7 @@
             check_in_date:  checkIn,
             check_out_date: checkOut,
             nightly_rate:   document.getElementById('abNightly').value,
+            booking_source: document.getElementById('abSource').value,
           }),
         });
         const d = await res.json().catch(() => ({}));
@@ -1702,6 +1784,23 @@
           `<tr><td style="padding:0.3rem 0;color:var(--muted);">${label}</td>` +
           `<td style="padding:0.3rem 0;text-align:right;color:${strong ? 'var(--cream)' : 'var(--sky)'};` +
           `${strong ? 'font-weight:600;' : ''}">${value}</td></tr>`;
+
+        if (p.collected_by === 'airbnb') {
+          box.innerHTML =
+            '<table style="width:100%;border-collapse:collapse;font-size:0.82rem;">' +
+            row('Rate per night', abMoney(0)) +
+            row('Nights', p.nights) +
+            row('Stay subtotal', abMoney(0)) +
+            row('Tax', abMoney(0)) +
+            row('Deposit', abMoney(0)) +
+            row('Balance', abMoney(0)) +
+            '<tr><td colspan="2" style="border-top:1px solid rgba(91,141,217,0.25);padding-top:0.2rem;"></td></tr>' +
+            row('Total', abMoney(0), true) +
+            '</table>' +
+            '<p style="margin:0.7rem 0 0;font-size:0.72rem;color:var(--muted);line-height:1.6;">' +
+            'No balance due date. No payment request will be sent.</p>';
+          return;
+        }
 
         const taxRows = (p.tax_components || []).map(c =>
           row(`${h(c.label)} (${(c.rate * 100).toFixed(c.rate * 100 % 1 ? 2 : 0)}%)`, abMoney(c.amount))
@@ -1767,14 +1866,25 @@
           msg.textContent = 'Choose a guest, or switch to New Guest.';
           return;
         }
+        if (abIsAirbnb()) {
+          const chosen = document.getElementById('abGuestId').selectedOptions[0];
+          const chosenEmail = (chosen?.dataset.email || '').trim().toLowerCase();
+          if (chosenEmail === 'airbnb@generationsgetawayfl.com') {
+            msg.style.color = '#EF9A9A';
+            msg.textContent = 'That guest uses the shared Airbnb address. Enter them as a new guest and leave email blank.';
+            return;
+          }
+        }
       } else {
         body.first_name = document.getElementById('abFirstName').value.trim();
         body.last_name  = document.getElementById('abLastName').value.trim();
         body.email      = document.getElementById('abEmail').value.trim();
         body.phone      = document.getElementById('abPhone').value.trim() || null;
-        if (!body.first_name || !body.last_name || !body.email) {
+        if (!body.first_name || !body.last_name || (!abIsAirbnb() && !body.email)) {
           msg.style.color = '#EF9A9A';
-          msg.textContent = 'A new guest needs a first name, last name and email.';
+          msg.textContent = abIsAirbnb()
+            ? 'A new guest needs a first name and last name.'
+            : 'A new guest needs a first name, last name and email.';
           return;
         }
       }
@@ -1805,9 +1915,10 @@
         const el = document.getElementById(id); if (el) el.value = '';
       });
       document.getElementById('abGuestId').value = '';
+      document.getElementById('abSource').value = 'direct';
       document.getElementById('abMsg').textContent = '';
       abPricing = null;
-      abQuoteRefresh();
+      abApplySource();
     }
 
     // ── Bindings. The page markup is static, so these bind once. ──
@@ -1817,6 +1928,102 @@
     document.getElementById('abResetBtn')?.addEventListener('click', abReset);
     ['abCheckIn','abCheckOut','abNightly'].forEach(id => {
       document.getElementById(id)?.addEventListener('input', abQuoteRefresh);
+    });
+    document.getElementById('abSource')?.addEventListener('change', abApplySource);
+
+    /* ── Portal sign-ins ──────────────────────────────────────── */
+    const PORTAL_FAIL = {
+      unknown_guest: 'Failed — name not found',
+      bad_pin:       'Failed — wrong PIN',
+      locked:        'Failed — temporarily locked',
+      blacklisted:   'Failed — account locked',
+      pin_expired:   'Failed — PIN expired',
+      rate_limited:  'Failed — too many attempts',
+      invalid_input: 'Failed — incomplete',
+    };
+
+    function formatEastern(iso) {
+      if (!iso) return '—';
+      return new Date(iso).toLocaleString('en-US', {
+        timeZone: 'America/New_York',
+        month: 'short', day: 'numeric', year: 'numeric',
+        hour: 'numeric', minute: '2-digit',
+      });
+    }
+
+    function deviceLabel(ua) {
+      if (!ua) return '—';
+      let browser = 'Browser';
+      if (/Edg\//.test(ua)) browser = 'Edge';
+      else if (/Chrome\//.test(ua)) browser = 'Chrome';
+      else if (/Safari\//.test(ua) && /Version\//.test(ua)) browser = 'Safari';
+      else if (/Firefox\//.test(ua)) browser = 'Firefox';
+      let os = '';
+      if (/iPhone/.test(ua)) os = 'iPhone';
+      else if (/iPad/.test(ua)) os = 'iPad';
+      else if (/Android/.test(ua)) os = 'Android';
+      else if (/Mac OS X/.test(ua)) os = 'Mac';
+      else if (/Windows/.test(ua)) os = 'Windows';
+      return [browser, os].filter(Boolean).join(' · ');
+    }
+
+    let portalSigninTimer = null;
+
+    async function loadPortalSignIns() {
+      const body = document.getElementById('portalSigninBody');
+      const note = document.getElementById('portalSigninNote');
+      const count = document.getElementById('portalSigninCount');
+      const q = (document.getElementById('portalSigninFilter').value || '').trim();
+      if (!body) return;
+      try {
+        const res = await fetch(
+          '/api/admin?resource=portal-signins&q=' + encodeURIComponent(q),
+          { headers: authHeaders() }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+
+        if (data.setup_required) {
+          if (note) note.textContent = data.message || 'Sign-in history starts after the database update is applied.';
+          if (count) count.textContent = '';
+          body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:2rem;">No sign-ins recorded yet.</td></tr>';
+          return;
+        }
+
+        const rows = data.attempts || [];
+        if (count) count.textContent = rows.length
+          ? `${rows.length} attempt${rows.length === 1 ? '' : 's'}`
+          : 'No matching attempts';
+        if (!rows.length) {
+          body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:2rem;">No sign-ins recorded yet.</td></tr>';
+          return;
+        }
+
+        body.innerHTML = rows.map(function (a) {
+          const name = a.guest_name
+            || (a.attempted_last_name ? a.attempted_last_name + ' (attempted)' : '—');
+          const result = a.success
+            ? '<span class="status" style="background:rgba(52,199,89,0.15);color:#81C784;">Signed in</span>'
+            : '<span class="status" style="background:rgba(239,154,154,0.15);color:#EF9A9A;">' +
+              h(PORTAL_FAIL[a.failure_reason] || 'Failed') + '</span>';
+          return '<tr>' +
+            '<td style="white-space:nowrap;">' + h(formatEastern(a.created_at)) + '</td>' +
+            '<td>' + h(name) + '</td>' +
+            '<td style="font-family:monospace;font-size:0.75rem;">' + h(a.reservation_number || '—') + '</td>' +
+            '<td>' + result + '</td>' +
+            '<td style="font-size:0.75rem;">' + h(a.ip_address || '—') + '</td>' +
+            '<td style="font-size:0.75rem;" title="' + h(a.user_agent || '') + '">' + h(deviceLabel(a.user_agent)) + '</td>' +
+            '</tr>';
+        }).join('');
+      } catch (err) {
+        body.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#EF9A9A;padding:2rem;">' +
+          h(err.message) + '</td></tr>';
+      }
+    }
+
+    document.getElementById('portalSigninFilter')?.addEventListener('input', function () {
+      clearTimeout(portalSigninTimer);
+      portalSigninTimer = setTimeout(loadPortalSignIns, 250);
     });
     // Picking a returning guest brings their existing door code with them.
     document.getElementById('abGuestId')?.addEventListener('change', function () {
@@ -2214,12 +2421,28 @@
     /* One place that decides what the payment column says, so the badge
        and the sort order can never disagree. rank orders the states from
        least to most settled. */
+    /* Airbnb already collected the money. A public inquiry that only
+       heard about the house on Airbnb still has a total, so it is not
+       treated as a channel stay. */
+    function isAirbnbChannel(b) {
+      if (!b) return false;
+      if (b.payment_status === 'external') return true;
+      const owed = Number(b.quoted_total ?? b.total_amount ?? 0);
+      const got  = Number(b.amount_received || 0);
+      return String(b.booking_source || '').toLowerCase() === 'airbnb'
+        && owed <= 0.009 && got <= 0.009 && !b.stripe_payment_link_url;
+    }
+
     function paymentState(b) {
       const owed = Number(b.quoted_total ?? b.total_amount ?? 0) +
                    Number(b.extra_charges || 0);
       const got  = Number(b.amount_received || 0);
       const m    = v => '$' + Number(v).toLocaleString('en-US',
                      { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+      if (isAirbnbChannel(b))
+        return { key: 'external', rank: 5, text: 'Collected by Airbnb',
+                 html: '<span class="status" style="background:rgba(91,141,217,0.15);color:#A8C4E0;">Collected by Airbnb</span>' };
 
       if (b.payment_status === 'refunded')
         return { key: 'refunded', rank: -1, text: 'Refunded',
@@ -2331,7 +2554,7 @@
               <td class="col-actions"><div class="row-actions">
                 <button class="action-btn action-btn-view"
                   onclick="openBookingModal('${b.id}')">View</button>
-                ${b.status === 'confirmed' && pay.key !== 'paid' ? `
+                ${b.status === 'confirmed' && pay.key !== 'paid' && pay.key !== 'external' ? `
                   <button class="action-btn" style="background:rgba(46,95,163,0.2);border-color:rgba(46,95,163,0.4);color:var(--sky);"
                     data-stripe-booking="${h(b.id)}"
                     title="Send Payment Link">&#36; Pay</button>
@@ -2668,6 +2891,27 @@
         console.error('Guests load error:', err);
       }
     }
+
+    document.getElementById('gSource')?.addEventListener('change', function () {
+      if (document.getElementById('guestId')?.value) return;
+      const airbnb = this.value === 'airbnb';
+      const rate = document.getElementById('gNightlyRate');
+      const total = document.getElementById('gTotalAmount');
+      const received = document.getElementById('gAmountReceived');
+      const deposit = document.getElementById('gSecurityDeposit');
+      const method = document.getElementById('gPaymentMethod');
+      const email = document.getElementById('gEmail');
+      const emailLabel = document.querySelector('label[for="gEmail"]');
+      [rate, total, received, deposit].forEach(function (el) {
+        if (!el) return;
+        el.readOnly = airbnb;
+        if (airbnb) el.value = '0';
+        else if (el.value === '0') el.value = '';
+      });
+      if (method && airbnb) method.value = 'airbnb';
+      if (email) email.required = !airbnb;
+      if (emailLabel) emailLabel.textContent = airbnb ? 'Email' : 'Email *';
+    });
 
     document.getElementById('guestSearch').addEventListener('input', debounce(loadGuests, 400));
     document.getElementById('guestFilter').addEventListener('change', loadGuests);
@@ -3104,6 +3348,8 @@
           ? '—' : '$' + Number(v).toLocaleString('en-US',
               { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         const name = [data.guest_first, data.guest_last].filter(Boolean).join(' ') || '—';
+        const airbnbStay = isAirbnbChannel(data);
+        const guestCanEmail = !!(data.guest_email && data.guest_email.toLowerCase() !== 'airbnb@generationsgetawayfl.com');
         document.getElementById('bookingModalBody').innerHTML = `
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:1.2rem;">
             <div class="form-group"><label>Guest</label>
@@ -3136,9 +3382,10 @@
               ${data.discount_code ? ` (<strong>${data.discount_code}</strong>)` : ''}
               &middot; Tax ${money(data.quoted_tax)}<br/>
               <strong style="color:var(--cream);">Total ${
-                Number(data.quoted_total) === 0 ? 'Complimentary' : money(data.quoted_total)}</strong>
-              ${data.deposit_amount != null ? `<br/>Deposit ${money(data.deposit_amount)}` : ''}
-              ${data.balance_amount ? ` &middot; Balance ${money(data.balance_amount)}${
+                airbnbStay ? 'Paid through Airbnb'
+                : Number(data.quoted_total) === 0 ? 'Complimentary' : money(data.quoted_total)}</strong>
+              ${airbnbStay ? '' : data.deposit_amount != null ? `<br/>Deposit ${money(data.deposit_amount)}` : ''}
+              ${airbnbStay ? '' : data.balance_amount ? ` &middot; Balance ${money(data.balance_amount)}${
                 data.balance_due_date ? ' due ' + formatDate(data.balance_due_date) : ''}` : ''}
             </div></div>
           ` : ''}
@@ -3162,17 +3409,19 @@
           <div class="form-group" style="margin-top:1.2rem;padding-top:1rem;border-top:1px solid rgba(46,95,163,0.25);">
             <label>Payment Status</label>
             <div style="padding:0.5rem 0;font-size:0.9rem;">
-              <span style="color:${fullyPaid ? '#7FD1A4' : received > 0 ? '#FFD54F' : 'var(--muted)'};font-weight:500;">
-                ${fullyPaid ? 'Paid in full' : received > 0 ? 'Partially paid' : 'Awaiting payment'}
+              <span style="color:${airbnbStay || fullyPaid ? '#7FD1A4' : received > 0 ? '#FFD54F' : 'var(--muted)'};font-weight:500;">
+                ${airbnbStay ? 'Collected by Airbnb' : fullyPaid ? 'Paid in full' : received > 0 ? 'Partially paid' : 'Awaiting payment'}
               </span>
               <span style="color:rgba(164,196,224,0.85);">
-                &nbsp;&middot;&nbsp; ${money(received)} received of ${money(owed)}${
-                  extras > 0 ? ` (incl. ${money(extras)} extra)` : ''}
-                ${outstanding > 0 ? ` &middot; ${money(outstanding)} outstanding` : ''}
+                ${airbnbStay
+                  ? ' &nbsp;&middot;&nbsp; Nothing is due here. No payment link will be sent.'
+                  : ` &nbsp;&middot;&nbsp; ${money(received)} received of ${money(owed)}${
+                      extras > 0 ? ` (incl. ${money(extras)} extra)` : ''
+                    }${outstanding > 0 ? ` &middot; ${money(outstanding)} outstanding` : ''}`}
               </span>
             </div>
 
-            <label style="margin-top:0.9rem;">Payment Requests</label>
+            ${airbnbStay ? '' : `<label style="margin-top:0.9rem;">Payment Requests</label>
             <div style="display:flex;gap:0.6rem;flex-wrap:wrap;margin-top:0.5rem;">
               <button class="btn ${depositPaid ? 'btn-ghost' : 'btn-primary'}" data-pay="deposit" data-booking="${data.id}"
                 ${depositPaid ? 'disabled title="Deposit already paid"'
@@ -3226,7 +3475,7 @@
               ${data.balance_sent_at ? `Balance request sent ${new Date(data.balance_sent_at).toLocaleString('en-US')}${data.balance_paid_at ? ` &middot; paid ${new Date(data.balance_paid_at).toLocaleString('en-US')}` : ''}<br/>` : ''}
               ${data.stripe_payment_link_url ? `<a href="${data.stripe_payment_link_url}" target="_blank" rel="noopener">Open most recent payment link</a>` : ''}
             </div>
-            <div id="payResult" style="margin-top:0.6rem;font-size:0.8rem;"></div>
+            <div id="payResult" style="margin-top:0.6rem;font-size:0.8rem;"></div>`}
 
             <label style="margin-top:1.1rem;">Door Code</label>
             <div style="margin-top:0.4rem;display:flex;gap:0.5rem;align-items:flex-end;flex-wrap:wrap;">
@@ -3269,7 +3518,7 @@
               </div>
               <div style="flex:1.2;min-width:170px;">
                 <label style="font-size:0.6rem;">Discount Code</label>
-                <select id="editDiscount"
+                <select id="editDiscount" ${airbnbStay ? 'disabled' : ''}
                   style="width:100%;padding:0.5rem;background:var(--navy-light);color:var(--cream);
                          border:1px solid rgba(46,95,163,0.35);border-radius:4px;font-size:0.85rem;">
                   <option value="">No discount</option>
@@ -3286,9 +3535,11 @@
             </div>
             <label style="text-transform:none;letter-spacing:0;font-size:0.76rem;
                           color:var(--cream);margin-top:0.5rem;display:block;">
-              <input type="checkbox" id="editNotify" checked style="width:auto;margin-right:0.4rem;"/>
+              <input type="checkbox" id="editNotify" ${guestCanEmail ? 'checked' : ''} ${guestCanEmail ? '' : 'disabled'} style="width:auto;margin-right:0.4rem;"/>
               Email the guest a summary of the changes
             </label>
+            ${guestCanEmail ? '' : `<p style="margin-top:0.35rem;font-size:0.72rem;color:var(--muted);">No guest email on file, so nothing will be emailed.</p>`}
+            ${airbnbStay ? `<p style="margin-top:0.35rem;font-size:0.72rem;color:var(--muted);">Changing dates keeps this stay at $0. Airbnb already collected the payment.</p>` : ''}
             <div id="editResult" style="margin-top:0.6rem;font-size:0.8rem;"></div>
 
             <label style="margin-top:1.1rem;">Guest Account &amp; Refunds</label>
@@ -3588,7 +3839,9 @@
             }
 
             const summary = d.changes.map(c => `  ${c.field}: ${c.from} → ${c.to}`).join('\n');
-            const impact = d.balance_due > 0 ? `${money$(d.balance_due)} will be owed`
+            const impact = (airbnbStay || d.airbnb_channel)
+                         ? 'Airbnb collects payment. This stay stays at $0.00 — no balance and no payment link.'
+                         : d.balance_due > 0 ? `${money$(d.balance_due)} will be owed`
                          : d.overpaid > 0    ? `Overpaid by ${money$(d.overpaid)} — a refund is due`
                          : 'Fully paid, nothing further owed';
             const notify = document.getElementById('editNotify').checked;
@@ -3620,7 +3873,9 @@
                    <span style="color:var(--muted);text-decoration:line-through;">${c.from}</span>
                    <span style="color:var(--cream);">→ ${c.to}</span>
                  </div>`).join('');
-              const impact = d.balance_due > 0
+              const impact = (airbnbStay || d.airbnb_channel)
+                ? '<strong style="color:#A8C4E0;">Airbnb collects payment. This stay stays at $0.00.</strong>'
+                : d.balance_due > 0
                 ? `<strong style="color:#FFD54F;">${money$(d.balance_due)} will be owed</strong>`
                 : d.overpaid > 0
                   ? `<strong style="color:#E8A0A0;">Overpaid by ${money$(d.overpaid)} — a refund is due</strong>`
