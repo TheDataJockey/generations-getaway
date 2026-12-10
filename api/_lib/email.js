@@ -52,7 +52,7 @@ const FROM_WELCOME    = `${PROPERTY_NAME} <welcome@generationsgetawayfl.com>`;
 const FROM_BOOKINGS   = `${PROPERTY_NAME} <bookings@generationsgetawayfl.com>`;
 
 // ── Shared email styles ──
-const emailStyles = `
+export const emailStyles = `
   <style>
     body { margin:0; padding:0; background:#0D1B2E; font-family:'Helvetica Neue',Arial,sans-serif; }
     .wrapper { max-width:600px; margin:0 auto; background:#1B2A4A; }
@@ -126,6 +126,25 @@ function money(n) {
   });
 }
 
+// ── Non-production email safety ──
+// Ported from the dev branch (commit ada33c4, "Preview email safety").
+// Previews run against the LIVE database and the live Resend key, so
+// outside production (VERCEL_ENV = preview or development, or unset)
+// every email is redirected to EMAIL_OVERRIDE_TO and the original
+// recipient is noted in the subject. Fail safe: outside production, if
+// EMAIL_OVERRIDE_TO is unset, or is set to anything other than Kyle's
+// own address, nothing is sent. Production is unchanged.
+const PREVIEW_ALLOWED_RECIPIENTS = Object.freeze([KYLE_EMAIL]);
+
+export function applyEmailSafety({ to, subject }) {
+  if (process.env.VERCEL_ENV === 'production') return { to, subject, redirected: false };
+  const override = (process.env.EMAIL_OVERRIDE_TO || '').trim().toLowerCase();
+  if (!override) return null;
+  if (!PREVIEW_ALLOWED_RECIPIENTS.includes(override)) return null;
+  const original = Array.isArray(to) ? to.join(', ') : String(to || '');
+  return { to: override, subject: `[PREVIEW \u2192 was: ${original}] ${subject}`, redirected: true };
+}
+
 export async function sendEmail({ to, from, subject, html, text, reply_to }) {
   // The shared Airbnb inbox is not a guest. Never deliver there, even
   // if a caller forgot to check. Kyle's own address is not this one.
@@ -138,6 +157,18 @@ export async function sendEmail({ to, from, subject, html, text, reply_to }) {
     };
   }
   if (isPlaceholderGuestEmail(reply_to)) reply_to = undefined;
+
+  const safe = applyEmailSafety({ to, subject });
+  if (!safe) {
+    console.warn('[email] Non-production and EMAIL_OVERRIDE_TO is unset or not Kyle — email suppressed');
+    return {
+      success: false,
+      skipped: true,
+      suppressed: true,
+      error: 'Preview deployments only send email to Kyle, so nothing was sent.',
+    };
+  }
+  ({ to, subject } = safe);
 
   if (!RESEND_API_KEY) {
     console.error('[email] RESEND_API_KEY not set');
@@ -168,7 +199,7 @@ export async function sendEmail({ to, from, subject, html, text, reply_to }) {
       return { success: false, error: data.message };
     }
     console.log(`[email] Sent to ${to}: ${subject}`);
-    return { success: true, id: data.id };
+    return { success: true, id: data.id, redirected_to_kyle: !!safe.redirected };
 
   } catch (err) {
     console.error('[email] Send failed:', err.message);
@@ -1198,4 +1229,16 @@ export async function sendToParty(template, { guest, booking, ...rest }) {
   }
 
   return { primary, additional: results };
+}
+
+// ════════════════════════════════════════════════════════
+// Stay confirmation sent by an admin (Add Booking checkbox, or the
+// Send / Resend confirmation button on an existing booking).
+// The template lives in ./stay-confirmation.js; it uses the same
+// styles and the same bookings@ sender as "Booking Approved".
+// ════════════════════════════════════════════════════════
+export async function sendStayConfirmation({ guest, booking }) {
+  const { buildStayConfirmation } = await import('./stay-confirmation.js');
+  const { subject, html, text } = buildStayConfirmation({ guest, booking, emailStyles });
+  return sendEmail({ to: guest?.email, from: FROM_BOOKINGS, subject, html, text });
 }

@@ -1203,6 +1203,13 @@
             Choose dates to see the stay priced.
           </div>
 
+          <label for="abSendConfirm" style="text-transform:none;letter-spacing:0;font-size:0.8rem;
+                 color:var(--cream);display:block;margin-bottom:0.3rem;">
+            <input type="checkbox" id="abSendConfirm" style="width:auto;margin-right:0.4rem;"/>
+            Email the guest their confirmation
+          </label>
+          <p id="abSendConfirmNote" style="margin:0 0 1rem;font-size:0.7rem;color:var(--muted);line-height:1.6;"></p>
+
           <div style="display:flex;gap:0.8rem;align-items:center;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary" id="abSaveBtn">Create Booking</button>
             <button type="button" class="btn btn-ghost" id="abResetBtn">Clear</button>
@@ -1869,6 +1876,50 @@
       }
     }
 
+    /* "Email the guest their confirmation" checkbox.
+       Default: checked when the guest has a real email. Disabled and
+       unchecked when the email is blank or an Airbnb placeholder, and
+       for every Airbnb booking (Airbnb handles guest communication).
+       The server applies the same rules again before sending. */
+    let abConfirmTouched = false;
+
+    function abCurrentGuestEmail() {
+      if (abMode === 'returning') {
+        const chosen = document.getElementById('abGuestId')?.selectedOptions[0];
+        return (chosen?.value ? (chosen.dataset.email || '') : '').trim();
+      }
+      return (document.getElementById('abEmail')?.value || '').trim();
+    }
+
+    function abSyncConfirmCheckbox() {
+      const box  = document.getElementById('abSendConfirm');
+      const note = document.getElementById('abSendConfirmNote');
+      if (!box) return;
+      const email = abCurrentGuestEmail();
+      const airbnb = abIsAirbnb();
+      const deliverable = !!email && !isPlaceholderGuestEmail(email)
+        && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+      const allowed = deliverable && !airbnb;
+      box.disabled = !allowed;
+      if (!allowed) box.checked = false;
+      else if (!abConfirmTouched) box.checked = true;
+      if (note) {
+        note.textContent = airbnb
+          ? 'Airbnb bookings are not emailed.'
+          : !deliverable
+            ? 'No guest email on file (or the shared Airbnb address), so no confirmation will be sent.'
+            : `Sends "Your stay is confirmed" with the reservation number, dates, total, amount due, and guest portal sign-in to ${email}.`;
+      }
+    }
+
+    document.getElementById('abSendConfirm')?.addEventListener('change', function () {
+      abConfirmTouched = true;
+    });
+    ['abEmail'].forEach(id => document.getElementById(id)?.addEventListener('input', abSyncConfirmCheckbox));
+    ['abGuestId','abSource'].forEach(id => document.getElementById(id)?.addEventListener('change', abSyncConfirmCheckbox));
+    document.getElementById('abModeReturning')?.addEventListener('click', () => setTimeout(abSyncConfirmCheckbox, 0));
+    document.getElementById('abModeNew')?.addEventListener('click', () => setTimeout(abSyncConfirmCheckbox, 0));
+
     async function abSave() {
       const msg = document.getElementById('abMsg');
       const btn = document.getElementById('abSaveBtn');
@@ -1889,6 +1940,11 @@
         deposit:        document.getElementById('abDeposit').value,
         door_pin:       document.getElementById('abDoorPin').value.trim() || null,
       };
+
+      // Read before the form is reset after a successful save.
+      const abWantConfirm = !!document.getElementById('abSendConfirm')?.checked
+        && !document.getElementById('abSendConfirm')?.disabled;
+      body.send_confirmation = abWantConfirm;
 
       if (abMode === 'returning') {
         body.guest_id = document.getElementById('abGuestId').value;
@@ -1933,9 +1989,19 @@
         // cleared on the next open of Add Booking, by Clear, or as soon
         // as any field is edited.
         abReset();
-        msg.style.color = '#81C784';
-        msg.textContent = 'Booking created.';
-        setTimeout(() => { showPage('bookings'); }, 700);
+        const c = d.confirmation;
+        if (abWantConfirm && c && !c.success) {
+          msg.style.color = '#FFD54F';
+          msg.textContent = `Booking created. ${c.message || 'The confirmation email could not be sent.'}`;
+        } else if (abWantConfirm && c && c.success) {
+          msg.style.color = '#81C784';
+          msg.textContent = `Booking created. ${c.message || 'Confirmation emailed.'}`;
+        } else {
+          msg.style.color = '#81C784';
+          msg.textContent = 'Booking created.';
+        }
+        // Give the email result time to be read before leaving the page.
+        setTimeout(() => { showPage('bookings'); }, abWantConfirm ? 3500 : 700);
       } catch (err) {
         msg.style.color = '#EF9A9A';
         msg.textContent = err.message;
@@ -1959,10 +2025,12 @@
       document.getElementById('abNumGuests').value = '2';
       document.getElementById('abSource').value = 'direct';
       document.getElementById('abDeposit').value = 'none';
+      abConfirmTouched = false;
       abClearMsg();
       abPricing = null;
       abSetMode('returning');
       abApplySource();
+      abSyncConfirmCheckbox();
     }
 
     /* Wipe the status line next to Create Booking / Clear, success or
@@ -3720,6 +3788,29 @@
             ${airbnbStay ? `<p style="margin-top:0.35rem;font-size:0.72rem;color:var(--muted);">Changing dates keeps this stay at $0. Airbnb already collected the payment.</p>` : ''}
             <div id="editResult" style="margin-top:0.6rem;font-size:0.8rem;"></div>
 
+            <label style="margin-top:1.1rem;">Guest Confirmation</label>
+            ${(() => {
+              const cancelled = ['cancelled', 'declined'].includes(String(data.status || '').toLowerCase());
+              const canSend = guestCanEmail && !airbnbStay && !cancelled;
+              const sentAt = data.confirmation_email_sent_at;
+              const why = airbnbStay ? 'Airbnb bookings are not emailed.'
+                : cancelled ? 'This booking is cancelled.'
+                : !guestCanEmail ? 'No guest email on file (or the shared Airbnb address).'
+                : '';
+              return `
+            <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;margin-top:0.5rem;">
+              <button class="btn btn-primary" id="sendConfirmBtn" data-booking="${data.id}"
+                data-resend="${sentAt ? '1' : '0'}" data-email="${h(data.guest_email || '')}"
+                ${canSend ? '' : `disabled title="${h(why)}"`}>
+                ${sentAt ? 'Resend confirmation' : 'Send confirmation'}
+              </button>
+              <span id="sendConfirmResult" style="font-size:0.78rem;color:var(--muted);">
+                ${sentAt ? `Last sent ${new Date(sentAt).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET` : ''}
+                ${why ? h(why) : ''}
+              </span>
+            </div>`;
+            })()}
+
             <label style="margin-top:1.1rem;">Guest Account &amp; Refunds</label>
             <div style="display:flex;gap:0.6rem;flex-wrap:wrap;margin-top:0.5rem;">
               <select id="resendType"
@@ -4077,6 +4168,42 @@
               });
             } catch (e) {
               out.innerHTML = `<span style="color:#E8A0A0;">${e.message}</span>`;
+            }
+            this.disabled = false;
+          });
+        }
+
+        // Send / Resend the stay confirmation (reservation number, dates,
+        // total, amount due, guest portal sign-in) to the primary guest.
+        var sendConfirmBtn = document.getElementById('sendConfirmBtn');
+        if (sendConfirmBtn) {
+          sendConfirmBtn.addEventListener('click', async function () {
+            const again = this.dataset.resend === '1';
+            const to = this.dataset.email || 'the guest';
+            if (!confirm(`${again ? 'Resend' : 'Send'} the stay confirmation to ${to}?\n\n` +
+                         'It includes the reservation number, dates, total, amount due, and how to sign in to the guest portal.')) return;
+            const out = document.getElementById('sendConfirmResult');
+            this.disabled = true;
+            const orig = this.textContent;
+            this.textContent = 'Sending\u2026';
+            if (out) { out.style.color = 'var(--muted)'; out.textContent = ''; }
+            try {
+              const res = await fetch('/api/admin?resource=send-confirmation', {
+                method: 'POST', headers: authHeaders(),
+                body: JSON.stringify({ booking_id: bookingId }),
+              });
+              const d = await res.json().catch(() => ({}));
+              if (res.ok && d.success) {
+                if (out) { out.style.color = '#81C784'; out.textContent = d.emailed || 'Confirmation sent.'; }
+                this.dataset.resend = '1';
+                this.textContent = 'Resend confirmation';
+              } else {
+                if (out) { out.style.color = '#EF9A9A'; out.textContent = `Not sent: ${d.error || res.status}`; }
+                this.textContent = orig;
+              }
+            } catch (e) {
+              if (out) { out.style.color = '#EF9A9A'; out.textContent = `Not sent: ${e.message}`; }
+              this.textContent = orig;
             }
             this.disabled = false;
           });
