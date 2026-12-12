@@ -145,7 +145,7 @@ export function applyEmailSafety({ to, subject }) {
   return { to: override, subject: `[PREVIEW \u2192 was: ${original}] ${subject}`, redirected: true };
 }
 
-export async function sendEmail({ to, from, subject, html, text, reply_to }) {
+export async function sendEmail({ to, from, subject, html, text, reply_to, idempotencyKey }) {
   // The shared Airbnb inbox is not a guest. Never deliver there, even
   // if a caller forgot to check. Kyle's own address is not this one.
   if (isPlaceholderGuestEmail(to)) {
@@ -181,6 +181,9 @@ export async function sendEmail({ to, from, subject, html, text, reply_to }) {
       headers: {
         'Content-Type':  'application/json',
         'Authorization': `Bearer ${RESEND_API_KEY}`,
+        // Same question from the same guest reuses this key for 24 hours,
+        // so a retry does not email Kyle twice.
+        ...(idempotencyKey ? { 'Idempotency-Key': String(idempotencyKey).slice(0, 256) } : {}),
       },
       // Resend is send-only — it does not host a mailbox. Without an
       // explicit reply-to, a guest replying to bookings@ or welcome@ only
@@ -304,6 +307,62 @@ export async function sendKyleNotification({ guest, booking }) {
     + (booking.quote ? ` Estimated total: ${booking.quote.total === 0 ? 'COMPLIMENTARY' : money(booking.quote.total)}.` : '');
 
   return sendEmail({ to: KYLE_EMAIL, from: FROM_BOOKINGS, subject, html, text });
+}
+
+function escapeEmail(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[ch]));
+}
+
+// ════════════════════════════════════════════════════════
+// Ask Us — unanswered guest question (to Kyle only)
+// ════════════════════════════════════════════════════════
+// First name and a booking reference only. No last name,
+// email, phone, or payment details. Previews still go through
+// applyEmailSafety, which sends only to Kyle or sends nothing.
+export async function sendUnansweredQuestion({ firstName, bookingLabel, question, idempotencyKey }) {
+  const plainName = String(firstName || 'a guest').replace(/[\r\n]+/g, ' ').trim().slice(0, 60) || 'a guest';
+  const who = escapeEmail(plainName);
+  const subject = `Ask Us: unanswered question from ${plainName}`;
+  const bookingRow = bookingLabel
+    ? `<tr><td class="label">Booking</td><td class="value">${escapeEmail(bookingLabel)}</td></tr>`
+    : '';
+
+  const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/>${emailStyles}</head>
+<body><div class="wrapper">
+  <div class="header">
+    <div class="header-title">Unanswered Guest Question</div>
+    <div class="header-sub">${PROPERTY_NAME}</div>
+  </div>
+  <div class="body">
+    <p>A guest asked something the house guide does not answer. This note went only to you.</p>
+    <div class="info-card">
+      <table class="info">
+        <tr><td class="label">Guest</td><td class="value">${who}</td></tr>
+        ${bookingRow}
+        <tr><td class="label">Question</td><td class="value">${escapeEmail(question)}</td></tr>
+      </table>
+    </div>
+    <div style="text-align:center;margin-top:24px;">
+      <a href="${BASE_URL}/admin/dashboard.html" class="btn">Open the knowledge page</a>
+    </div>
+  </div>
+  <div class="footer"><p>${PROPERTY_NAME} Admin Notification</p></div>
+</div></body></html>`;
+
+  const text = `Unanswered question from ${who}.`
+    + (bookingLabel ? ` Booking: ${bookingLabel}.` : '')
+    + ` Question: ${question}`;
+
+  return sendEmail({
+    to: KYLE_EMAIL,
+    from: FROM_BOOKINGS,
+    subject,
+    html,
+    text,
+    idempotencyKey,
+  });
 }
 
 // ════════════════════════════════════════════════════════

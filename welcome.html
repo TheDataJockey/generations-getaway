@@ -145,20 +145,35 @@
     .checklist-item:last-child { border-bottom: none; }
     .checklist-item input[type="checkbox"] { width: 17px; height: 17px; flex-shrink: 0; margin-top: 0.15rem; accent-color: var(--blue-light); cursor: pointer; }
     .checklist-item.done { color: var(--muted); text-decoration: line-through; }
-    .chatbot-wrap { background: rgba(27,42,74,0.4); border: 1px solid rgba(91,141,217,0.2); border-radius: 4px; overflow: hidden; }
-    .chatbot-header { display: flex; align-items: center; gap: 0.8rem; padding: 1.3rem 1.8rem; border-bottom: 1px solid rgba(91,141,217,0.15); }
+    .chatbot-wrap { background: rgba(27,42,74,0.4); border: 1px solid rgba(91,141,217,0.2); border-radius: 4px; overflow: hidden; max-width: 100%; }
+    .chatbot-header {
+      display: flex; align-items: center; gap: 0.8rem; padding: 1.3rem 1.8rem;
+      border-bottom: 1px solid rgba(91,141,217,0.15); min-width: 0;
+      /* Fixed nav is 80px. The sticky tab bar measures about 80px under it.
+         The extra 12px keeps the heading from sitting flush against the tabs. */
+      scroll-margin-top: calc(var(--nav-height) + 80px + 12px);
+    }
     .chat-status-dot { width: 8px; height: 8px; border-radius: 50%; background: #81C784; box-shadow: 0 0 6px #81C784; flex-shrink: 0; }
-    .chatbot-title { font-family: var(--font-serif); font-size: 1.25rem; font-weight: 300; flex:1; }
-    .chatbot-subtitle { font-size: 0.7rem; color: var(--muted); }
+    .chatbot-header > div { min-width: 0; }
+    .chatbot-title { font-family: var(--font-serif); font-size: 1.25rem; font-weight: 300; overflow-wrap: anywhere; }
+    .chatbot-subtitle { font-size: 0.7rem; color: var(--muted); overflow-wrap: anywhere; }
     .chat-messages { height: 340px; overflow-y: auto; padding: 1.5rem; display: flex; flex-direction: column; gap: 1rem; scroll-behavior: smooth; }
-    .chat-msg { max-width: 82%; padding: 0.85rem 1.1rem; border-radius: 4px; font-size: 0.83rem; line-height: 1.75; }
+    .chat-msg { max-width: 82%; min-width: 0; padding: 0.85rem 1.1rem; border-radius: 4px; font-size: 0.83rem; line-height: 1.75; overflow-wrap: anywhere; }
     .chat-msg.bot { background: rgba(46,95,163,0.18); border: 1px solid rgba(46,95,163,0.25); color: var(--cream); align-self: flex-start; }
     .chat-msg.user { background: rgba(91,141,217,0.12); border: 1px solid rgba(91,141,217,0.2); color: var(--cream); align-self: flex-end; text-align: right; }
     .chat-feedback { display: flex; gap: 0.5rem; margin-top: 0.5rem; }
     .feedback-btn { background: none; border: none; cursor: pointer; font-size: 0.9rem; opacity: 0.45; transition: opacity var(--transition); padding: 0; }
     .feedback-btn:hover, .feedback-btn.active { opacity: 1; }
-    .chat-input-row { display: flex; gap: 0.75rem; padding: 1.1rem 1.5rem; border-top: 1px solid rgba(91,141,217,0.15); }
-    .chat-input { flex: 1; background: rgba(27,42,74,0.6); border: 1px solid rgba(91,141,217,0.25); color: var(--cream); padding: 0.75rem 1rem; font-family: var(--font-sans); font-size: 0.82rem; outline: none; border-radius: 4px; transition: border-color var(--transition); }
+    .chat-input-row { display: flex; flex-wrap: wrap; gap: 0.75rem; padding: 1.1rem 1.5rem; border-top: 1px solid rgba(91,141,217,0.15); min-width: 0; }
+    .chat-input {
+      flex: 1 1 12rem; min-width: 0; width: 100%;
+      min-height: 3.8rem; max-height: 7.5rem; height: 3.8rem;
+      line-height: 1.4; resize: none; overflow-y: auto;
+      background: rgba(27,42,74,0.6); border: 1px solid rgba(91,141,217,0.25);
+      color: var(--cream); padding: 0.75rem 1rem; font-family: var(--font-sans);
+      font-size: 0.82rem; outline: none; border-radius: 4px; transition: border-color var(--transition);
+    }
+    #chatSend { flex: 0 0 auto; white-space: nowrap; letter-spacing: 0.12em; padding: 0.75rem 1.2rem; font-size: 0.75rem; }
     .chat-input:focus { border-color: var(--blue-light); }
     .chat-input::placeholder { color: var(--muted); }
     .review-card { display: none; background: linear-gradient(135deg, rgba(46,95,163,0.18), rgba(27,42,74,0.5)); border: 1px solid rgba(91,141,217,0.3); border-radius: 4px; padding: 3rem 2rem; text-align: center; }
@@ -210,6 +225,22 @@
       .portal-content { padding: 1.5rem 1rem 4rem; }
       .chat-messages { height: 260px; }
       .chat-msg { max-width: 92%; font-size: 0.8rem; }
+      .chatbot-header { padding: 1rem 1rem; }
+      .chat-input-row { flex-direction: column; align-items: stretch; padding: 0.85rem; }
+      /* In a column, flex-basis becomes the height. 12rem was stretching
+         the field to about 192px. Size it from its own height instead. */
+      .chat-input { flex: 0 0 auto; }
+      #chatSend { width: 100%; }
+      /* The wordmark plus the menu button is wider than a 320–390 screen,
+         and the fixed bar is only 80px tall, so the extra text painted over
+         the Ask Us heading. Keep the bar inside its height. */
+      nav { padding: 0 0.85rem; overflow: hidden; }
+      .nav-logo-img { width: 36px; height: 36px; }
+      .nav-logo-text { font-size: 0.68rem; letter-spacing: 0.04em; white-space: nowrap; }
+    }
+    @media (max-width: 340px) {
+      /* The placeholder wraps to a third line on a 320px screen. */
+      .chat-input { min-height: 5.2rem; }
     }
   </style>
 </head>
@@ -704,8 +735,8 @@
           </div>
           <div class="chat-messages" id="chatMessages" role="log" aria-live="polite"></div>
           <div class="chat-input-row">
-            <input type="text" class="chat-input" id="chatInput" placeholder="Ask about the pool, WiFi, appliances, local tips..." autocomplete="off" maxlength="500"/>
-            <button class="btn btn-primary" id="chatSend" style="padding:0.75rem 1.2rem;font-size:0.75rem;">Send</button>
+            <textarea class="chat-input" id="chatInput" rows="2" enterkeyhint="send" placeholder="Ask about the pool, WiFi, local tips…" autocomplete="off" maxlength="500"></textarea>
+            <button class="btn btn-primary" id="chatSend" type="button">Send</button>
           </div>
         </div>
       </div>
@@ -778,18 +809,6 @@
         if (e.key === 'Backspace' && !e.target.value && i > 0) pinDigits[i - 1].focus();
       });
     });
-
-    // ── Restore session if already logged in ──
-    (function checkExistingSession() {
-      const token = sessionStorage.getItem('gg_session_token');
-      const guest = sessionStorage.getItem('gg_guest');
-      const prop  = sessionStorage.getItem('gg_property');
-      if (token && guest) {
-        try {
-          showPortal(JSON.parse(guest), prop ? JSON.parse(prop) : null);
-        } catch { sessionStorage.clear(); }
-      }
-    })();
 
     if (lockedUntil && Date.now() < lockedUntil) applyLockout(lockedUntil);
 
@@ -876,7 +895,7 @@
       }
       if (guest.check_out_date && new Date() > new Date(guest.check_out_date + 'T11:00:00'))
         document.getElementById('reviewCard').style.display = 'block';
-      addChatMessage('bot', `Welcome, ${guest.first_name}! I&rsquo;m here to help make your stay wonderful. Ask me anything about the pool, WiFi, local restaurants, or anything else you need.`);
+      addChatMessage('bot', `Welcome, ${escapeHtml(guest.first_name || 'Guest')}! I&rsquo;m here to help with the house. Ask me anything from the house guide.`);
       populateStayHistory(guest);
       initReservationTab(guest);
     }
@@ -887,7 +906,11 @@
         document.querySelectorAll('.portal-tab').forEach(t => { t.classList.remove('active'); t.setAttribute('aria-selected','false'); });
         document.querySelectorAll('.portal-section').forEach(s => s.classList.remove('active'));
         tab.classList.add('active'); tab.setAttribute('aria-selected','true');
-        document.getElementById(`tab-${tab.dataset.tab}`).classList.add('active');
+        const panel = document.getElementById(`tab-${tab.dataset.tab}`);
+        panel.classList.add('active');
+        if (tab.dataset.tab === 'chat') {
+          panel.querySelector('.chatbot-header')?.scrollIntoView({ block: 'start' });
+        }
       });
     });
 
@@ -913,51 +936,83 @@
     checklistItems.forEach(cb => cb.addEventListener('change', () => { cb.closest('.checklist-item').classList.toggle('done', cb.checked); updateProgress(); }));
 
     // CHATBOT
-    const chatMessages = document.getElementById('chatMessages');
-    const chatInput    = document.getElementById('chatInput');
-    const chatSend     = document.getElementById('chatSend');
+    const chatInput = document.getElementById('chatInput');
+    const chatSend  = document.getElementById('chatSend');
 
-    function addChatMessage(role, text, showFeedback=false) {
+    function fitChatInput() {
+      chatInput.style.height = 'auto';
+      const max = parseFloat(getComputedStyle(chatInput).maxHeight) || 120;
+      chatInput.style.height = Math.min(chatInput.scrollHeight, max) + 'px';
+    }
+    chatInput.addEventListener('input', fitChatInput);
+
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+      }[ch]));
+    }
+
+    function addChatMessage(role, text, showFeedback=false, logId=null) {
+      const box = document.getElementById('chatMessages');
+      if (!box) return null;
       const msg = document.createElement('div');
       msg.className = `chat-msg ${role}`;
-      msg.innerHTML = text;
-      if (showFeedback && role==='bot') {
+      // Bot replies are escaped on the server, then given line breaks.
+      // What the guest typed is escaped here.
+      msg.innerHTML = role === 'user' ? escapeHtml(text) : text;
+      if (showFeedback && role==='bot' && logId) {
         const fb = document.createElement('div');
         fb.className = 'chat-feedback';
         fb.innerHTML = '<button class="feedback-btn" data-rating="up">&#128077;</button><button class="feedback-btn" data-rating="down">&#128078;</button>';
         fb.querySelectorAll('.feedback-btn').forEach(btn => btn.addEventListener('click', () => {
           fb.querySelectorAll('.feedback-btn').forEach(b => b.classList.remove('active'));
           btn.classList.add('active');
-          fetch('/api/chat-feedback', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ answer:text, rating:btn.dataset.rating, session_token:sessionStorage.getItem('gg_session_token') }) }).catch(()=>{});
+          fetch('/api/chat-feedback', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ log_id:logId, rating:btn.dataset.rating, session_token:sessionStorage.getItem('gg_session_token') }) }).catch(()=>{});
         }));
         msg.appendChild(fb);
       }
-      chatMessages.appendChild(msg);
-      chatMessages.scrollTop = chatMessages.scrollHeight;
+      box.appendChild(msg);
+      box.scrollTop = box.scrollHeight;
       return msg;
     }
 
     async function sendMessage() {
       const text = chatInput.value.trim();
       if (!text) return;
-      chatInput.value = ''; chatInput.disabled = true; chatSend.disabled = true;
+      chatInput.value = ''; fitChatInput(); chatInput.disabled = true; chatSend.disabled = true;
       addChatMessage('user', text);
       const typing = addChatMessage('bot', 'Thinking&hellip;');
       try {
         const res  = await fetch('/api/chat', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ question:text, session_token:sessionStorage.getItem('gg_session_token') }) });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         typing.remove();
-        addChatMessage('bot', data.answer || 'Sorry, I could not process that.', true);
+        if (res.status === 401) {
+          addChatMessage('bot', escapeHtml(data.error || 'Please sign in again.'));
+          return;
+        }
+        if (!data.answer) {
+          addChatMessage('bot', escapeHtml(data.error || 'I could not look that up just now. Please try again, or email bookings@generationsgetawayfl.com.'));
+          return;
+        }
+        addChatMessage('bot', data.answer, true, data.log_id);
       } catch {
         typing.remove();
-        addChatMessage('bot', 'Having trouble connecting. Please try again or email bookings@generationsgetawayfl.com', true);
+        addChatMessage('bot', 'Having trouble connecting. Please try again or email bookings@generationsgetawayfl.com');
       } finally {
         chatInput.disabled = false; chatSend.disabled = false; chatInput.focus();
       }
     }
 
     chatSend.addEventListener('click', sendMessage);
-    chatInput.addEventListener('keydown', (e) => { if (e.key==='Enter'&&!e.shiftKey) { e.preventDefault(); sendMessage(); } });
+    chatInput.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.shiftKey) return;
+      // A phone keyboard shows the Send button, so Enter stays a newline.
+      // On a desktop keyboard, Enter sends and Shift+Enter adds a line.
+      const touch = window.matchMedia('(pointer: coarse)').matches;
+      if (touch) return;
+      e.preventDefault();
+      sendMessage();
+    });
 
     document.getElementById('logoutBtn').addEventListener('click', () => {
       sessionStorage.removeItem('gg_session_token');
@@ -1027,7 +1082,35 @@
     };
 
     // MY RESERVATION
+    // Declared before session restore. showPortal calls initReservationTab,
+    // which assigns _resGuest. Restoring earlier throws (the binding is
+    // still in the temporal dead zone) and used to wipe the login.
     let _resGuest = null, _resType = null, _resCheckoutTime = null;
+
+    restoreGuestSession();
+
+    function restoreGuestSession() {
+      const token = sessionStorage.getItem('gg_session_token');
+      const rawGuest = sessionStorage.getItem('gg_guest');
+      if (!token || !rawGuest) return;
+      let guest;
+      let property = null;
+      try {
+        guest = JSON.parse(rawGuest);
+        const rawProperty = sessionStorage.getItem('gg_property');
+        property = rawProperty ? JSON.parse(rawProperty) : null;
+      } catch {
+        sessionStorage.removeItem('gg_session_token');
+        sessionStorage.removeItem('gg_guest');
+        sessionStorage.removeItem('gg_property');
+        return;
+      }
+      try {
+        showPortal(guest, property);
+      } catch (err) {
+        console.error('[portal] Could not restore the guest session', err);
+      }
+    }
 
     function initReservationTab(guest) {
       _resGuest = guest;

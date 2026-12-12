@@ -38,6 +38,7 @@
 import crypto from 'crypto';
 import { supabase } from './_lib/supabase.js';
 import { setCors } from './_lib/cors.js';
+import { makeGuestToken, verifyGuestToken } from './_lib/guest-session.js';
 import { isDeliverableGuestEmail } from './_lib/airbnb.js';
 import { applyEmailSafety } from './_lib/email.js';
 
@@ -482,6 +483,10 @@ export default async function handler(req, res) {
     // authentication. This one carries the guest id and an expiry inside
     // it, signed, so it can be verified without a database lookup.
     const token = makeGuestToken(matchedGuest.id);
+    if (!token) {
+      console.error('[guest-auth] No guest token secret is configured');
+      return res.status(500).json({ error: 'Sign-in is unavailable right now. Please try again shortly.' });
+    }
 
     // ── Log the successful login ──
     // audit_logs keeps the historical row. portal_sign_in_attempts is
@@ -562,44 +567,6 @@ export default async function handler(req, res) {
       error: 'An unexpected error occurred. Please try again.'
     });
   }
-}
-
-/* ── Guest session tokens ──────────────────────────────────────
-   Format:  <guestId>.<expiresMs>.<hmac>
-   Self-verifying: no storage needed, tamper-evident, and expires.
-   ───────────────────────────────────────────────────────────── */
-const GUEST_SESSION_HOURS = 12;
-
-function guestTokenSecret() {
-  return process.env.SUPABASE_SERVICE_ROLE_KEY || 'unset-secret';
-}
-
-function makeGuestToken(guestId) {
-  const expires = Date.now() + GUEST_SESSION_HOURS * 3600 * 1000;
-  const body    = `${guestId}.${expires}`;
-  const sig     = crypto.createHmac('sha256', guestTokenSecret())
-                        .update(body).digest('hex');
-  return `${body}.${sig}`;
-}
-
-/** Returns the guest id if the token is valid and unexpired, else null. */
-function verifyGuestToken(token) {
-  if (!token || typeof token !== 'string') return null;
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
-
-  const [guestId, expiresStr, sig] = parts;
-  const expires = Number(expiresStr);
-  if (!Number.isFinite(expires) || Date.now() > expires) return null;
-
-  const expected = crypto.createHmac('sha256', guestTokenSecret())
-                         .update(`${guestId}.${expiresStr}`).digest('hex');
-
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-
-  return guestId;
 }
 
 // Property details shown in the guest handbook. Returned only to an
