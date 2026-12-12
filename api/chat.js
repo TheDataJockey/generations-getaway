@@ -31,8 +31,10 @@ const HOUR_MS = 3600000;
 
 // Questions that could not be written to chat_logs. The hourly count
 // reads that table, so a failed insert would otherwise let the guest
-// keep going. This only covers the current server process; a failed
-// count query still refuses the question.
+// keep going. This map lives only in the current server process: a
+// new process, or a different one handling the next request, does not
+// see it. When the database count succeeds, that count is the limit.
+// A failed count query still refuses the question.
 const unloggedQuestions = new Map();
 
 function unloggedSince(guestId) {
@@ -177,7 +179,7 @@ export default async function handler(req, res) {
     const log = await insertChatLog({
       guest_id: guest.id,
       booking_id: booking?.id || null,
-      question: cleanQuestion,
+      question: safeQuestion,
       answer,
       answer_source: answerSource,
       was_escalated: wasEscalated,
