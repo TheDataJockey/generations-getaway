@@ -580,6 +580,15 @@
     .kb-item:last-child { border-bottom: none; }
     .kb-question { font-size: 0.83rem; color: var(--cream); margin-bottom: 0.25rem; }
     .kb-category { font-size: 0.65rem; letter-spacing: 0.15em; text-transform: uppercase; color: var(--blue-light); }
+    .kb-answer { font-size: 0.78rem; color: var(--muted); line-height: 1.55; margin-top: 0.35rem; white-space: pre-wrap; }
+    .kb-lead { font-size: 0.82rem; color: var(--muted); line-height: 1.6; margin: 0 0 1.2rem; max-width: 46rem; }
+    .kb-block { margin-bottom: 1.2rem; }
+    .kb-form { display: flex; flex-direction: column; gap: 0.65rem; }
+    .kb-form label { font-size: 0.68rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+    .kb-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+    .kb-note { font-size: 0.75rem; color: var(--muted); margin: 0.4rem 0 0; }
+    .kb-draft { padding: 1rem 1.25rem; border-top: 1px solid rgba(91,141,217,0.1); }
+    .kb-file { font-size: 0.8rem; color: var(--cream); }
 
     /* ── Chat escalations ── */
     .chat-item {
@@ -1402,10 +1411,65 @@
          PAGE: KNOWLEDGE BASE
          ═══════════════════════════════ -->
     <div class="admin-page" id="page-knowledge">
-      <div style="display:flex;justify-content:flex-end;margin-bottom:1.2rem;">
-        <button class="btn btn-primary" id="addKbBtn" style="font-size:0.65rem;">+ Add Entry</button>
+      <p class="kb-lead">One page for the house guide the Ask Us chat uses. Answer an open question, add or edit an entry, or upload a guide and review the sections before they are saved. Matching words are filled in from the question and answer.</p>
+
+      <div class="panel kb-block">
+        <div class="panel-header"><span class="panel-title">Needs an answer</span></div>
+        <div class="panel-body no-pad" id="kbEscalations">
+          <div style="text-align:center;color:var(--muted);padding:1.4rem;">Loading...</div>
+        </div>
       </div>
+
+      <div class="panel kb-block">
+        <div class="panel-header"><span class="panel-title">Upload a house guide</span></div>
+        <div class="panel-body">
+          <div class="kb-form">
+            <label for="kbFile">PDF, DOCX, or text file (2 MB max)</label>
+            <input type="file" id="kbFile" class="kb-file" accept=".pdf,.docx,.txt,.md,.markdown,text/plain,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"/>
+            <label for="kbPaste">Or paste the guide</label>
+            <textarea id="kbPaste" class="form-control" rows="5" placeholder="Pasted text is used when this box is not empty."></textarea>
+            <div class="kb-actions">
+              <button type="button" class="btn btn-primary" id="kbPreviewBtn">Preview entries</button>
+            </div>
+            <p class="kb-note" id="kbUploadNote"></p>
+          </div>
+          <div id="kbDrafts"></div>
+        </div>
+      </div>
+
+      <div class="panel kb-block">
+        <div class="panel-header"><span class="panel-title">Add an entry</span></div>
+        <div class="panel-body">
+          <form class="kb-form" id="kbAddForm">
+            <label for="kbAddQuestion">Question</label>
+            <input id="kbAddQuestion" name="question" class="form-control" maxlength="200" required placeholder="How do I turn on the pool heater?"/>
+            <label for="kbAddAnswer">Answer</label>
+            <textarea id="kbAddAnswer" name="answer" class="form-control" rows="3" maxlength="4000" required placeholder="The heater switch is on the equipment pad."></textarea>
+            <label for="kbAddCategory">Category</label>
+            <select id="kbAddCategory" name="category" class="form-control">
+              <option value="house_rules">House rules</option>
+              <option value="pool_spa">Pool and spa</option>
+              <option value="appliances">Appliances</option>
+              <option value="parking">Parking</option>
+              <option value="wifi_tech">WiFi and tech</option>
+              <option value="checkin_checkout">Check-in / check-out</option>
+              <option value="emergency">Emergency</option>
+              <option value="pet_policy">Pet policy</option>
+              <option value="noise_policy">Noise policy</option>
+              <option value="custom">Custom</option>
+            </select>
+            <label for="kbAddKeywords">Extra matching words, optional</label>
+            <input id="kbAddKeywords" name="keywords" class="form-control" placeholder="heater, temperature"/>
+            <div class="kb-actions">
+              <button type="submit" class="btn btn-primary">Save entry</button>
+            </div>
+            <p class="kb-note" id="kbAddNote"></p>
+          </form>
+        </div>
+      </div>
+
       <div class="panel">
+        <div class="panel-header"><span class="panel-title">Saved entries</span></div>
         <div class="panel-body no-pad" id="kbList">
           <div style="text-align:center;color:var(--muted);padding:2rem;">Loading...</div>
         </div>
@@ -1526,55 +1590,6 @@
     <div class="modal-footer">
       <button class="btn btn-ghost" id="declineBookingBtn">Decline</button>
       <button class="btn btn-primary" id="approveBookingBtn">Approve Booking</button>
-    </div>
-  </div>
-</div>
-
-<!-- KB Entry Modal -->
-<div class="modal-overlay" id="kbModal" role="dialog" aria-modal="true" aria-labelledby="kbModalTitle">
-  <div class="modal">
-    <div class="modal-header">
-      <h2 class="modal-title" id="kbModalTitle">Add Knowledge Base Entry</h2>
-      <button class="modal-close" id="closeKbModal" aria-label="Close">&times;</button>
-    </div>
-    <div class="modal-body">
-      <div style="display:flex;flex-direction:column;gap:1.2rem;">
-        <input type="hidden" id="kbId"/>
-        <div class="form-group">
-          <label for="kbCategory">Category</label>
-          <select id="kbCategory" class="form-control">
-            <option value="house_rules">House Rules</option>
-            <option value="pool_spa">Pool &amp; Spa</option>
-            <option value="appliances">Appliances</option>
-            <option value="parking">Parking</option>
-            <option value="wifi_tech">WiFi &amp; Tech</option>
-            <option value="checkin_checkout">Check-In / Check-Out</option>
-            <option value="emergency">Emergency</option>
-            <option value="pet_policy">Pet Policy</option>
-            <option value="noise_policy">Noise Policy</option>
-            <option value="custom">Custom</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label for="kbQuestion">Question</label>
-          <input type="text" id="kbQuestion" class="form-control"
-            placeholder="e.g. How do I turn on the pool heater?"/>
-        </div>
-        <div class="form-group">
-          <label for="kbAnswer">Answer</label>
-          <textarea id="kbAnswer" class="form-control" rows="4"
-            placeholder="The pool heater thermostat is located..."></textarea>
-        </div>
-        <div class="form-group">
-          <label for="kbKeywords">Keywords (comma-separated)</label>
-          <input type="text" id="kbKeywords" class="form-control"
-            placeholder="pool, heater, temperature, heat"/>
-        </div>
-      </div>
-    </div>
-    <div class="modal-footer">
-      <button class="btn btn-ghost" id="closeKbModal2">Cancel</button>
-      <button class="btn btn-primary" id="saveKbBtn">Save Entry</button>
     </div>
   </div>
 </div>
@@ -2537,15 +2552,15 @@
           chatEl.innerHTML = data.escalations.map(c => `
             <div class="chat-item">
               <div class="chat-item-header">
-                <span class="chat-guest">${c.guest_name || 'Guest'}</span>
+                <span class="chat-guest">${h(c.guest_name || 'Guest')}</span>
                 <span class="chat-time">${timeAgo(c.created_at)}</span>
               </div>
-              <div class="chat-question">${c.question}</div>
+              <div class="chat-question">${h(c.question)}</div>
               <div class="chat-actions">
                 <button class="action-btn action-btn-view"
-                  onclick="resolveChat('${c.id}')">Mark Resolved</button>
+                  onclick="resolveChat('${h(c.id)}')">Mark Resolved</button>
                 <button class="action-btn action-btn-approve"
-                  onclick="addToKb('${c.question}')">Add to KB</button>
+                  onclick="answerEscalation('${h(c.id)}')">Answer &amp; add to knowledge</button>
               </div>
             </div>`).join('');
         } else {
@@ -3267,29 +3282,329 @@
     });
 
     // ── KNOWLEDGE BASE ──
+    const KB_CATEGORIES = [
+      ['house_rules', 'House rules'],
+      ['pool_spa', 'Pool and spa'],
+      ['appliances', 'Appliances'],
+      ['parking', 'Parking'],
+      ['wifi_tech', 'WiFi and tech'],
+      ['checkin_checkout', 'Check-in / check-out'],
+      ['emergency', 'Emergency'],
+      ['pet_policy', 'Pet policy'],
+      ['noise_policy', 'Noise policy'],
+      ['custom', 'Custom'],
+    ];
+    let kbEntries = [];
+    let kbUnanswered = [];
+    let pendingAnswerId = null;
+
+    function categoryField(selected) {
+      return `<select name="category" class="form-control">${KB_CATEGORIES.map(([value, label]) =>
+        `<option value="${value}"${value === selected ? ' selected' : ''}>${label}</option>`
+      ).join('')}</select>`;
+    }
+
+    function keywordText(value) {
+      return Array.isArray(value) ? value.join(', ') : '';
+    }
+
+    async function saveKnowledge(payload, method) {
+      const res = await fetch('/api/admin?resource=knowledge', {
+        method: method || 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not save that entry.');
+      return data;
+    }
+
+    function renderEscalations() {
+      const el = document.getElementById('kbEscalations');
+      if (!kbUnanswered.length) {
+        el.innerHTML = '<div style="text-align:center;color:var(--muted);padding:1.4rem;">No open questions.</div>';
+        return;
+      }
+      el.innerHTML = kbUnanswered.map(row => {
+        const emailNote = row.host_notified === true
+          ? 'You were emailed about this.'
+          : row.host_notified === false
+            ? 'The email to you did not go out.'
+            : '';
+        return `
+          <div class="chat-item" data-chat-id="${h(row.id)}">
+            <div class="chat-item-header">
+              <span class="chat-guest">${h(row.first_name || 'Guest')}</span>
+              <span class="chat-time">${timeAgo(row.created_at)}</span>
+            </div>
+            <div class="chat-question">${h(row.question)}</div>
+            ${emailNote ? `<p class="kb-note">${h(emailNote)}</p>` : ''}
+            <div class="chat-actions">
+              <button type="button" class="action-btn action-btn-approve" data-answer-for="${h(row.id)}">Answer &amp; add to knowledge</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function renderEntries() {
+      const el = document.getElementById('kbList');
+      if (!kbEntries.length) {
+        el.innerHTML = '<div style="text-align:center;color:var(--muted);padding:2rem;">No entries yet. Add one above, or upload a guide.</div>';
+        return;
+      }
+      el.innerHTML = kbEntries.map(entry => {
+        const words = keywordText(entry.keywords);
+        const preview = String(entry.answer || '');
+        const short = preview.length > 220 ? `${preview.slice(0, 220)}…` : preview;
+        const category = String(entry.category || 'custom').replace(/_/g, ' ');
+        return `
+          <div class="kb-item" data-entry-id="${h(entry.id)}">
+            <div>
+              <div class="kb-question">${h(entry.question)}</div>
+              <div class="kb-answer">${h(short)}</div>
+              <div class="kb-category">${h(category)} · Used ${Number(entry.times_used) || 0} times${words ? ` · ${h(words)}` : ''}</div>
+            </div>
+            <div class="kb-actions">
+              <button type="button" class="action-btn action-btn-view" data-kb-edit="${h(entry.id)}">Edit</button>
+              <button type="button" class="action-btn action-btn-decline" data-kb-delete="${h(entry.id)}">Delete</button>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function openAnswerForm(id) {
+      const row = kbUnanswered.find(item => item.id === id);
+      const host = document.querySelector(`#kbEscalations [data-chat-id="${CSS.escape(id)}"]`);
+      if (!row || !host) return;
+      if (host.querySelector('form')) {
+        host.querySelector('textarea')?.focus();
+        host.scrollIntoView({ block: 'center' });
+        return;
+      }
+      const form = document.createElement('form');
+      form.className = 'kb-form';
+      form.style.padding = '0.8rem 0 0';
+      form.innerHTML = `
+        <label>Question</label>
+        <input name="question" class="form-control" maxlength="200" value="${h(row.question)}" required>
+        <label>Answer</label>
+        <textarea name="answer" class="form-control" rows="3" maxlength="4000" required></textarea>
+        <label>Category</label>
+        ${categoryField(row.suggested_category || 'custom')}
+        <div class="kb-actions">
+          <button type="submit" class="btn btn-primary">Save to knowledge</button>
+          <button type="button" class="btn btn-ghost" data-cancel>Cancel</button>
+        </div>
+        <p class="kb-note" data-note></p>`;
+      host.appendChild(form);
+      form.querySelector('textarea').focus();
+      host.scrollIntoView({ block: 'center' });
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const note = form.querySelector('[data-note]');
+        note.textContent = 'Saving...';
+        try {
+          await saveKnowledge({
+            question: form.question.value,
+            answer: form.answer.value,
+            category: form.category.value,
+            chat_log_id: id,
+          });
+          pendingAnswerId = null;
+          await loadKnowledge();
+        } catch (err) {
+          note.textContent = err.message || 'Could not save that entry.';
+        }
+      });
+      form.querySelector('[data-cancel]').addEventListener('click', () => form.remove());
+    }
+
+    function editEntry(id) {
+      const entry = kbEntries.find(item => item.id === id);
+      const host = document.querySelector(`#kbList [data-entry-id="${CSS.escape(id)}"]`);
+      if (!entry || !host) return;
+      host.innerHTML = `
+        <form class="kb-form" style="grid-column:1 / -1;">
+          <label>Question</label>
+          <input name="question" class="form-control" maxlength="200" value="${h(entry.question)}" required>
+          <label>Answer</label>
+          <textarea name="answer" class="form-control" rows="4" maxlength="4000" required>${h(entry.answer)}</textarea>
+          <label>Category</label>
+          ${categoryField(entry.category || 'custom')}
+          <label>Extra matching words, optional</label>
+          <input name="keywords" class="form-control" value="${h(keywordText(entry.keywords))}">
+          <div class="kb-actions">
+            <button type="submit" class="btn btn-primary">Save</button>
+            <button type="button" class="btn btn-ghost" data-cancel>Cancel</button>
+          </div>
+          <p class="kb-note" data-note></p>
+        </form>`;
+      const form = host.querySelector('form');
+      form.querySelector('textarea').focus();
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const note = form.querySelector('[data-note]');
+        note.textContent = 'Saving...';
+        try {
+          await saveKnowledge({
+            id,
+            question: form.question.value,
+            answer: form.answer.value,
+            category: form.category.value,
+            keywords: form.keywords.value.split(',').map(word => word.trim()).filter(Boolean),
+          }, 'PUT');
+          await loadKnowledge();
+        } catch (err) {
+          note.textContent = err.message || 'Could not save that entry.';
+        }
+      });
+      form.querySelector('[data-cancel]').addEventListener('click', () => renderEntries());
+    }
+
     async function loadKnowledge() {
       try {
         const res  = await fetch('/api/admin?resource=knowledge', { headers: authHeaders() });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || `Server returned ${res.status}`);
-        const el   = document.getElementById('kbList');
-        if (data.entries?.length) {
-          el.innerHTML = data.entries.map(e => `
-            <div class="kb-item">
-              <div>
-                <div class="kb-question">${e.question}</div>
-                <div class="kb-category">${e.category.replace('_',' ')} &nbsp;&middot;&nbsp; Used ${e.times_used || 0} times</div>
-              </div>
-              <div style="display:flex;gap:0.5rem;">
-                <button class="action-btn action-btn-view" onclick="editKbEntry('${e.id}')">Edit</button>
-                <button class="action-btn action-btn-decline" onclick="deleteKbEntry('${e.id}')">Delete</button>
-              </div>
-            </div>`).join('');
-        } else {
-          el.innerHTML = '<div style="text-align:center;color:var(--muted);padding:2rem;">No KB entries yet — add your first one!</div>';
+        kbEntries = data.entries || [];
+        kbUnanswered = data.unanswered || [];
+        renderEscalations();
+        renderEntries();
+        if (pendingAnswerId) {
+          const id = pendingAnswerId;
+          openAnswerForm(id);
         }
-      } catch (err) { showLoadError('guestListBody', err, 7); }
+      } catch (err) { showLoadError('kbList', err); }
     }
+
+    window.answerEscalation = function (id) {
+      pendingAnswerId = id;
+      showPage('knowledge');
+    };
+    window.addToKb = function () {
+      showPage('knowledge');
+    };
+
+    document.getElementById('kbEscalations').addEventListener('click', (event) => {
+      const button = event.target.closest('[data-answer-for]');
+      if (!button) return;
+      pendingAnswerId = button.dataset.answerFor;
+      openAnswerForm(button.dataset.answerFor);
+    });
+
+    document.getElementById('kbList').addEventListener('click', async (event) => {
+      const edit = event.target.closest('[data-kb-edit]');
+      const del = event.target.closest('[data-kb-delete]');
+      if (edit) editEntry(edit.dataset.kbEdit);
+      if (!del) return;
+      if (!confirm('Delete this knowledge base entry?')) return;
+      try {
+        const res = await fetch(`/api/admin?resource=knowledge&id=${encodeURIComponent(del.dataset.kbDelete)}`, {
+          method: 'DELETE',
+          headers: authHeaders(),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not delete that entry.');
+        await loadKnowledge();
+      } catch (err) {
+        showLoadError('kbList', err);
+      }
+    });
+
+    document.getElementById('kbAddForm').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const note = document.getElementById('kbAddNote');
+      note.textContent = 'Saving...';
+      try {
+        await saveKnowledge({
+          question: form.question.value,
+          answer: form.answer.value,
+          category: form.category.value,
+          keywords: form.keywords.value.split(',').map(word => word.trim()).filter(Boolean),
+        });
+        form.reset();
+        note.textContent = 'Saved.';
+        await loadKnowledge();
+      } catch (err) {
+        note.textContent = err.message || 'Could not save that entry.';
+      }
+    });
+
+    document.getElementById('kbPreviewBtn').addEventListener('click', async () => {
+      const note = document.getElementById('kbUploadNote');
+      const drafts = document.getElementById('kbDrafts');
+      note.textContent = 'Reading the guide...';
+      drafts.innerHTML = '';
+      try {
+        const pasted = document.getElementById('kbPaste').value;
+        const file = document.getElementById('kbFile').files[0];
+        let body;
+        if (pasted.trim()) {
+          body = { text: pasted };
+        } else if (file) {
+          if (file.size > 2 * 1024 * 1024) {
+            note.textContent = 'That file is over 2 MB. Paste the text instead.';
+            return;
+          }
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+          }
+          body = { filename: file.name, data_base64: btoa(binary) };
+        } else {
+          note.textContent = 'Choose a file or paste the guide first.';
+          return;
+        }
+        const res = await fetch('/api/admin?resource=knowledge-import', {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Could not read that guide.');
+        drafts.innerHTML = `
+          <div class="kb-actions" style="padding:0.6rem 0;">
+            <button type="button" class="btn btn-primary" id="kbSaveDrafts">Save selected</button>
+            <span class="kb-note">${data.entries.length} section${data.entries.length === 1 ? '' : 's'}. Uncheck any you do not want.</span>
+          </div>
+          ${data.entries.map((entry, index) => `
+            <div class="kb-draft" data-draft="${index}">
+              <label class="kb-note"><input type="checkbox" checked> Include</label>
+              <input name="question" class="form-control" maxlength="200" value="${h(entry.question)}">
+              <textarea name="answer" class="form-control" rows="3" maxlength="4000">${h(entry.answer)}</textarea>
+              ${categoryField(entry.category || 'custom')}
+            </div>`).join('')}`;
+        note.textContent = 'Review the sections, then save the ones you want.';
+        document.getElementById('kbSaveDrafts').addEventListener('click', async () => {
+          const entries = [...drafts.querySelectorAll('.kb-draft')]
+            .filter(card => card.querySelector('input[type="checkbox"]').checked)
+            .map(card => ({
+              question: card.querySelector('[name="question"]').value,
+              answer: card.querySelector('[name="answer"]').value,
+              category: card.querySelector('[name="category"]').value,
+            }));
+          if (!entries.length) {
+            note.textContent = 'Select at least one section.';
+            return;
+          }
+          note.textContent = 'Saving...';
+          try {
+            const saved = await saveKnowledge({ entries });
+            document.getElementById('kbPaste').value = '';
+            document.getElementById('kbFile').value = '';
+            drafts.innerHTML = '';
+            note.textContent = `Saved ${saved.saved || entries.length} entries.`;
+            await loadKnowledge();
+          } catch (err) {
+            note.textContent = err.message || 'Could not save those entries.';
+          }
+        });
+      } catch (err) {
+        note.textContent = err.message || 'Could not read that guide.';
+      }
+    });
 
     // ── CHAT LOG ──
     async function loadChatLog() {
@@ -3306,7 +3621,7 @@
           el.innerHTML = data.logs.map(c => `
             <div class="chat-item">
               <div class="chat-item-header">
-                <span class="chat-guest">${c.guest_name || 'Guest'}</span>
+                <span class="chat-guest">${h(c.guest_name || 'Guest')}</span>
                 <span style="display:flex;align-items:center;gap:0.8rem;">
                   <span class="status ${c.was_escalated && !c.resolved_at ? 'status-inquiry' : 'status-confirmed'}" style="font-size:0.6rem;">
                     ${c.was_escalated && !c.resolved_at ? 'Needs Follow-Up' : 'Resolved'}
@@ -3314,22 +3629,22 @@
                   <span class="chat-time">${timeAgo(c.created_at)}</span>
                 </span>
               </div>
-              <div class="chat-question"><strong>Q:</strong> ${c.question}</div>
+              <div class="chat-question"><strong>Q:</strong> ${h(c.question)}</div>
               <div style="font-size:0.78rem;color:var(--muted);margin-bottom:0.6rem;">
-                <strong style="color:rgba(164,196,224,0.7);">A:</strong> ${c.answer?.substring(0,120)}...
+                <strong style="color:rgba(164,196,224,0.7);">A:</strong> ${h((c.answer || '').substring(0, 160))}
               </div>
               ${c.was_escalated && !c.resolved_at ? `
               <div class="chat-actions">
                 <button class="action-btn action-btn-approve"
-                  onclick="resolveChat('${c.id}')">Mark Resolved</button>
+                  onclick="resolveChat('${h(c.id)}')">Mark Resolved</button>
                 <button class="action-btn action-btn-view"
-                  onclick="addToKb('${c.question}')">Add to KB</button>
+                  onclick="answerEscalation('${h(c.id)}')">Answer &amp; add to knowledge</button>
               </div>` : ''}
             </div>`).join('');
         } else {
           el.innerHTML = '<div style="text-align:center;color:var(--muted);padding:2rem;">No chat messages found</div>';
         }
-      } catch (err) { showLoadError('kbList', err); }
+      } catch (err) { showLoadError('chatLogList', err); }
     }
 
     document.getElementById('chatFilter').addEventListener('change', loadChatLog);
@@ -4338,26 +4653,6 @@
       } catch (err) { showLoadError('adminUsersList', err); }
     };
 
-    // Clear every field in the KB modal. Used by all entry points so a
-    // new entry can never inherit the previous entry's answer.
-    function resetKbForm() {
-      document.getElementById('kbId').value       = '';
-      document.getElementById('kbQuestion').value = '';
-      document.getElementById('kbAnswer').value   = '';
-      document.getElementById('kbKeywords').value = '';
-      const cat = document.getElementById('kbCategory');
-      if (cat) cat.selectedIndex = 0;
-      const title = document.getElementById('kbModalTitle');
-      if (title) title.textContent = 'Add Knowledge Base Entry';
-    }
-
-    // Pre-fill KB modal with escalated question
-    window.addToKb = function(question) {
-      resetKbForm();
-      document.getElementById('kbQuestion').value = question;
-      document.getElementById('kbModal').classList.add('open');
-    };
-
     // Toggle event source
     window.toggleSource = async function(sourceName, isActive) {
       try {
@@ -4415,66 +4710,6 @@
         alert(`Could not load that guest: ${err.message}`);
       }
     };
-
-    // KB modal
-    document.getElementById('addKbBtn').addEventListener('click', () => {
-      resetKbForm();
-      document.getElementById('kbModal').classList.add('open');
-    });
-
-    window.editKbEntry = async function(id) {
-      try {
-        const res  = await fetch(`/api/admin/knowledge/${id}`, { headers: authHeaders() });
-        const data = await res.json();
-        resetKbForm();
-        const t = document.getElementById('kbModalTitle');
-        if (t) t.textContent = 'Edit Knowledge Base Entry';
-        document.getElementById('kbId').value       = data.id;
-        document.getElementById('kbCategory').value = data.category;
-        document.getElementById('kbQuestion').value = data.question;
-        document.getElementById('kbAnswer').value   = data.answer;
-        document.getElementById('kbKeywords').value = (data.keywords || []).join(', ');
-        document.getElementById('kbModal').classList.add('open');
-      } catch (err) { console.error(err); }
-    };
-
-    window.deleteKbEntry = async function(id) {
-      if (!confirm('Delete this knowledge base entry?')) return;
-      try {
-        await fetch(`/api/admin/knowledge/${id}`, {
-          method:  'DELETE',
-          headers: authHeaders(),
-        });
-        loadKnowledge();
-      } catch (err) { console.error(err); }
-    };
-
-    document.getElementById('saveKbBtn').addEventListener('click', async () => {
-      const id       = document.getElementById('kbId').value;
-      const category = document.getElementById('kbCategory').value;
-      const question = document.getElementById('kbQuestion').value.trim();
-      const answer   = document.getElementById('kbAnswer').value.trim();
-      const keywords = document.getElementById('kbKeywords').value
-        .split(',').map(k => k.trim()).filter(Boolean);
-      if (!question || !answer) return;
-      try {
-        await fetch('/api/admin?resource=knowledge', {
-          method:  id ? 'PUT' : 'POST',
-          headers: authHeaders(),
-          body:    JSON.stringify({ id, category, question, answer, keywords }),
-        });
-        document.getElementById('kbModal').classList.remove('open');
-        resetKbForm();
-        loadKnowledge();
-      } catch (err) { console.error(err); }
-    });
-
-    ['closeKbModal','closeKbModal2'].forEach(id => {
-      document.getElementById(id)?.addEventListener('click', () => {
-        document.getElementById('kbModal').classList.remove('open');
-        resetKbForm();
-      });
-    });
 
     // Notes tabs
     document.querySelectorAll('.notes-tab').forEach(tab => {

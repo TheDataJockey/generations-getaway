@@ -18,6 +18,7 @@
  *                PUT   - Edit existing guest
  *   generate-welcome POST - AI writes a personalized welcome note
  *   knowledge     GET/POST/PUT/DELETE - Manage chatbot Q&A pairs
+ *   knowledge-import POST - Turn an uploaded guide into draft entries
  *   chat-logs     GET  - Guest chat history
  *                PATCH - Mark chat as resolved
  *   event-sources GET  - List event API sources
@@ -53,6 +54,15 @@ import {
   resolveAdditionalPerson,
   saveGuest,
 } from './_lib/guest-identity.js';
+import { createMessage } from './_lib/anthropic.js';
+import { redactGuestPii } from './_lib/redact.js';
+import {
+  allowedCategory,
+  guessCategory,
+  keywordsFor,
+  splitGuide,
+} from './_lib/knowledge.js';
+import { textFromUpload } from './_lib/guide-file.js';
 
 const ADMIN_CORS_OPTS = {
   methods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
@@ -187,6 +197,7 @@ async function route(req, res) {
     case 'bookings':         return handleBookings(req, res, token);
     case 'generate-welcome': return handleGenerateWelcome(req, res, token);
     case 'knowledge':        return handleKnowledge(req, res, token);
+    case 'knowledge-import': return handleKnowledgeImport(req, res, token);
     case 'chat-logs':        return handleChatLogs(req, res, token);
     case 'event-sources':    return handleEventSources(req, res, token);
     case 'requests':         return handleRequests(req, res, auth);
@@ -894,24 +905,23 @@ async function handleGenerateWelcome(req, res, token) {
     });
     const nights = Math.round((new Date(check_out) - new Date(check_in)) / 86400000);
 
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method:  'POST',
-      headers: {
-        'Content-Type':      'application/json',
-        'x-api-key':         process.env.ANTHROPIC_API_KEY,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model:      'claude-sonnet-4-20250514',
-        max_tokens: 200,
-        system: `You are writing a warm, personalized welcome note for a guest at Generations Getaway LLC, a luxury short-term rental in Fort Lauderdale, FL at 647 NE 16th Terrace with a heated pool, spa, and outdoor living space. Write 2-4 sentences: address the guest by first name, mention arrival warmly, reference 1-2 property features, end with a warm sentiment. Sound personal, not corporate. Do NOT mention checkout or house rules. Return ONLY the note text.`,
-        messages: [{ role: 'user', content: `Guest: ${first_name} ${last_name || ''}\nArrival: ${fmt(check_in)}\nDeparture: ${fmt(check_out)}\nNights: ${nights}\nGuests: ${num_guests || 1}` }],
-      }),
+    const result = await createMessage({
+      maxTokens: 800,
+      effort: 'low',
+      system: `You are writing a warm, personalized welcome note for a guest at Generations Getaway LLC, a luxury short-term rental in Fort Lauderdale, FL at 647 NE 16th Terrace with a heated pool, spa, and outdoor living space. Write 2-4 sentences: address the guest by first name, mention arrival warmly, reference 1-2 property features, end with a warm sentiment. Sound personal, not corporate. Do NOT mention checkout or house rules. Return ONLY the note text.`,
+      messages: [{
+        role: 'user',
+        content: redactGuestPii(
+          `Guest first name: ${first_name}\nArrival: ${fmt(check_in)}\nDeparture: ${fmt(check_out)}\nNights: ${nights}\nParty size: ${num_guests || 1}`
+        ),
+      }],
     });
 
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error?.message || 'AI generation failed.');
-    const note = data.content?.[0]?.text?.trim();
+    if (!result.ok) {
+      console.error('[admin/generate-welcome] model', result.status, redactGuestPii(result.error).slice(0, 300));
+      throw new Error('AI generation failed.');
+    }
+    const note = result.text.trim();
     if (!note) throw new Error('Empty AI response.');
     return res.status(200).json({ welcome_note: note });
 
@@ -924,39 +934,115 @@ async function handleGenerateWelcome(req, res, token) {
 // ════════════════════════════════════
 // KNOWLEDGE BASE
 // ════════════════════════════════════
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function cleanKnowledgeEntry(body) {
+  const question = String(body?.question || '').trim().slice(0, 200);
+  const answer = String(body?.answer || '').trim().slice(0, 4000);
+  if (!question || !answer) return { error: 'A question and an answer are required.' };
+  return {
+    category: allowedCategory(body?.category),
+    question,
+    answer,
+    keywords: keywordsFor(question, answer, body?.keywords),
+  };
+}
+
+async function markQuestionAnswered(chatLogId, adminId) {
+  if (!UUID_RE.test(String(chatLogId || ''))) return;
+  await supabase.from('chat_logs').update({
+    resolved_at: new Date().toISOString(),
+    resolved_by: adminId,
+    added_to_kb: true,
+  }).eq('id', chatLogId);
+}
+
+async function listUnanswered() {
+  const columnsWithFlag = 'id, question, created_at, host_notified, guests(first_name)';
+  const columns = 'id, question, created_at, guests(first_name)';
+  const run = (cols) => supabase
+    .from('chat_logs')
+    .select(cols)
+    .eq('was_escalated', true)
+    .is('resolved_at', null)
+    .order('created_at', { ascending: false })
+    .limit(20);
+
+  let result = await run(columnsWithFlag);
+  if (result.error && /host_notified/i.test(result.error.message || '')) {
+    result = await run(columns);
+  }
+  if (result.error) throw result.error;
+  return (result.data || []).map(row => ({
+    id: row.id,
+    question: row.question,
+    created_at: row.created_at,
+    first_name: row.guests?.first_name || 'Guest',
+    host_notified: row.host_notified,
+    suggested_category: guessCategory(row.question),
+  }));
+}
+
 async function handleKnowledge(req, res, token) {
   const auth = await validateAdminToken(token, 'family_admin');
   if (auth.error) return res.status(auth.status).json({ error: auth.error });
 
   try {
     if (req.method === 'GET') {
-      const { data, error } = await supabase.from('knowledge_base').select('*').order('category');
+      const { data, error } = await supabase
+        .from('knowledge_base')
+        .select('id, category, question, answer, keywords, times_used, is_active, updated_at')
+        .eq('is_active', true)
+        .order('category');
       if (error) throw error;
-      return res.status(200).json({ entries: data });
+      const unanswered = await listUnanswered();
+      return res.status(200).json({ entries: data || [], unanswered });
     }
+
     if (req.method === 'POST') {
-      const { category, question, answer, keywords } = req.body;
-      if (!question?.trim() || !answer?.trim()) return res.status(400).json({ error: 'Question and answer required.' });
-      const { data, error } = await supabase.from('knowledge_base')
-        .insert({ category, question: question.trim(), answer: answer.trim(), keywords: keywords || [], created_by: auth.admin.id })
-        .select('id').single();
+      const incoming = Array.isArray(req.body?.entries) ? req.body.entries : [req.body || {}];
+      if (!incoming.length || incoming.length > 60) {
+        return res.status(400).json({ error: 'Send one entry, or up to 60 reviewed entries.' });
+      }
+      const rows = [];
+      for (const item of incoming) {
+        const cleaned = cleanKnowledgeEntry(item);
+        if (cleaned.error) {
+          if (incoming.length === 1) return res.status(400).json({ error: cleaned.error });
+          continue;
+        }
+        rows.push({ ...cleaned, created_by: auth.admin.id, chat_log_id: item.chat_log_id });
+      }
+      if (!rows.length) return res.status(400).json({ error: 'A question and an answer are required.' });
+
+      const { data, error } = await supabase
+        .from('knowledge_base')
+        .insert(rows.map(({ chat_log_id, ...row }) => row))
+        .select('id');
       if (error) throw error;
-      await logAudit(auth.admin, 'created', 'knowledge_base', data.id);
-      return res.status(200).json({ id: data.id });
+
+      for (const row of rows) {
+        if (row.chat_log_id) await markQuestionAnswered(row.chat_log_id, auth.admin.id);
+      }
+      await logAudit(auth.admin, 'created', 'knowledge_base', data?.[0]?.id || null, `${rows.length} entr${rows.length === 1 ? 'y' : 'ies'}`);
+      return res.status(200).json({ id: data?.[0]?.id || null, saved: data?.length || rows.length });
     }
+
     if (req.method === 'PUT') {
-      const { id, category, question, answer, keywords } = req.body;
-      if (!id) return res.status(400).json({ error: 'ID required.' });
+      const cleaned = cleanKnowledgeEntry(req.body);
+      if (!UUID_RE.test(String(req.body?.id || ''))) return res.status(400).json({ error: 'ID required.' });
+      if (cleaned.error) return res.status(400).json({ error: cleaned.error });
       const { error } = await supabase.from('knowledge_base')
-        .update({ category, question: question?.trim(), answer: answer?.trim(), keywords: keywords || [], updated_by: auth.admin.id })
-        .eq('id', id);
+        .update({ ...cleaned, updated_by: auth.admin.id })
+        .eq('id', req.body.id);
       if (error) throw error;
-      await logAudit(auth.admin, 'updated', 'knowledge_base', id);
+      await logAudit(auth.admin, 'updated', 'knowledge_base', req.body.id);
       return res.status(200).json({ success: true });
     }
+
     if (req.method === 'DELETE') {
-      const id = req.query.id;
-      if (!id) return res.status(400).json({ error: 'ID required.' });
+      const id = req.query.id || req.body?.id;
+      if (!UUID_RE.test(String(id || ''))) return res.status(400).json({ error: 'ID required.' });
       await supabase.from('knowledge_base').update({ is_active: false }).eq('id', id);
       await logAudit(auth.admin, 'deleted', 'knowledge_base', id);
       return res.status(200).json({ success: true });
@@ -965,6 +1051,27 @@ async function handleKnowledge(req, res, token) {
   } catch (err) {
     console.error('[admin/knowledge]', err.message);
     return res.status(500).json({ error: 'An unexpected error occurred.' });
+  }
+}
+
+async function handleKnowledgeImport(req, res, token) {
+  const auth = await validateAdminToken(token, 'family_admin');
+  if (auth.error) return res.status(auth.status).json({ error: auth.error });
+  if (req.method !== 'POST') return res.status(405).end();
+
+  try {
+    const text = await textFromUpload(req.body || {});
+    const entries = splitGuide(text);
+    if (!entries.length) {
+      return res.status(400).json({
+        error: 'No sections were found. Use headings, blank lines between topics, or paste a shorter section.',
+      });
+    }
+    return res.status(200).json({ entries });
+  } catch (err) {
+    console.error('[admin/knowledge-import]', err.message);
+    const status = err.status || 400;
+    return res.status(status).json({ error: err.message || 'Could not read that file.' });
   }
 }
 
@@ -1420,7 +1527,6 @@ try {
 // OPS ASSISTANT  (was api/admin-chat.js)
 // ════════════════════════════════════
 const ASSISTANT_RATE_LIMIT = 60;
-const ASSISTANT_MODEL = 'claude-sonnet-4-20250514';
 
 async function buildContext() {
   const today = new Date().toISOString().slice(0, 10);
@@ -1432,7 +1538,7 @@ async function buildContext() {
     supabase.from('discount_codes').select('*').order('code'),
     supabase.from('pricing_settings').select('*').eq('id', 1).single(),
     supabase.from('bookings')
-      .select('check_in_date, check_out_date, num_guests, status, num_nights, guests(first_name, last_name, email)')
+      .select('check_in_date, check_out_date, num_guests, status, num_nights, guests(first_name)')
       .gte('check_out_date', today).lte('check_in_date', in60)
       .order('check_in_date'),
     supabase.from('knowledge_base').select('category, question, answer'),
@@ -1474,7 +1580,7 @@ async function buildContext() {
     ? (bookings.data || []).map(b => {
         const g = b.guests || {};
         return `- ${b.check_in_date} to ${b.check_out_date} (${b.num_nights || '?'} nights): ` +
-               `${g.first_name || '?'} ${g.last_name || ''}, ${b.num_guests || '?'} guests, status ${b.status}`;
+               `${g.first_name || 'Guest'}, ${b.num_guests || '?'} guests, status ${b.status}`;
       }).join('\n')
     : '(no bookings in the next 60 days)';
 
@@ -1512,12 +1618,17 @@ CANCELLATION POLICY:
   sole remedy is a refund of amounts paid (pro-rated if the stay has begun).`;
 }
 
+function assistantContext(raw) {
+  return redactGuestPii(raw);
+}
+
 const SYSTEM_PROMPT = `You are the operations assistant for Kyle, who owns and runs
 Generations Getaway LLC — a 2 bed / 1 bath short-term rental with a heated pool and spa
 at 647 NE 16th Terrace, Fort Lauderdale, FL.
 
 You are speaking to Kyle himself, not to a guest. You may freely discuss discount codes,
-rates, margins, guest details, and operational matters.
+rates, margins, and operational matters. Guest lines include a first name and dates only.
+Emails, phone numbers, and payment details are not in the context. Do not invent them.
 
 HOW TO ANSWER:
 - Be direct and concise. Kyle is busy and often on his phone.
@@ -1560,7 +1671,7 @@ try {
       .eq('admin_id', admin.id)
       .gte('created_at', hourAgo);
 
-    if ((count || 0) >= RATE_LIMIT) {
+    if ((count || 0) >= ASSISTANT_RATE_LIMIT) {
       return res.status(429).json({
         error: 'Too many messages this hour. Please try again shortly.'
       });
@@ -1572,38 +1683,29 @@ try {
       });
     }
 
-    const context = await buildContext();
+    const context = assistantContext(await buildContext());
 
     // Keep the last few turns so follow-up questions make sense.
+    // Strip emails, phones, and card numbers before they leave the server.
     const priorTurns = Array.isArray(history)
-      ? history.slice(-8).filter(m =>
-          (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+      ? history.slice(-8)
+          .filter(m => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+          .map(m => ({ role: m.role, content: redactGuestPii(m.content).slice(0, 4000) }))
       : [];
 
-    const aiRes = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: {
-        'Content-Type':      'application/json',
-        'x-api-key':         process.env.ANTHROPIC_API_KEY,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model:      MODEL,
-        max_tokens: 1200,
-        system:     SYSTEM_PROMPT + context,
-        messages:   [...priorTurns, { role: 'user', content: question.trim() }],
-      }),
+    const result = await createMessage({
+      system: SYSTEM_PROMPT + context,
+      messages: [...priorTurns, { role: 'user', content: redactGuestPii(question.trim()) }],
+      maxTokens: 2000,
+      effort: 'low',
     });
 
-    if (!aiRes.ok) {
-      const detail = await aiRes.text();
-      console.error('[admin-chat] Anthropic error:', aiRes.status, detail.slice(0, 400));
+    if (!result.ok) {
+      console.error('[admin-chat] Anthropic error:', result.status, redactGuestPii(result.error).slice(0, 400));
       return res.status(502).json({ error: 'The assistant could not be reached. Please try again.' });
     }
 
-    const data = await aiRes.json();
-    const answer = data.content?.[0]?.text
-      || 'Sorry — I could not produce an answer for that.';
+    const answer = result.text || 'Sorry — I could not produce an answer for that.';
 
     // Log for review. Never block the reply if logging fails.
     supabase.from('admin_chat_logs').insert({

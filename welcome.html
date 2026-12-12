@@ -876,7 +876,7 @@
       }
       if (guest.check_out_date && new Date() > new Date(guest.check_out_date + 'T11:00:00'))
         document.getElementById('reviewCard').style.display = 'block';
-      addChatMessage('bot', `Welcome, ${guest.first_name}! I&rsquo;m here to help make your stay wonderful. Ask me anything about the pool, WiFi, local restaurants, or anything else you need.`);
+      addChatMessage('bot', `Welcome, ${escapeHtml(guest.first_name || 'Guest')}! I&rsquo;m here to help with the house. Ask me anything from the house guide.`);
       populateStayHistory(guest);
       initReservationTab(guest);
     }
@@ -913,27 +913,36 @@
     checklistItems.forEach(cb => cb.addEventListener('change', () => { cb.closest('.checklist-item').classList.toggle('done', cb.checked); updateProgress(); }));
 
     // CHATBOT
-    const chatMessages = document.getElementById('chatMessages');
-    const chatInput    = document.getElementById('chatInput');
-    const chatSend     = document.getElementById('chatSend');
+    const chatInput = document.getElementById('chatInput');
+    const chatSend  = document.getElementById('chatSend');
 
-    function addChatMessage(role, text, showFeedback=false) {
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+      }[ch]));
+    }
+
+    function addChatMessage(role, text, showFeedback=false, logId=null) {
+      const box = document.getElementById('chatMessages');
+      if (!box) return null;
       const msg = document.createElement('div');
       msg.className = `chat-msg ${role}`;
-      msg.innerHTML = text;
-      if (showFeedback && role==='bot') {
+      // Bot replies are escaped on the server, then given line breaks.
+      // What the guest typed is escaped here.
+      msg.innerHTML = role === 'user' ? escapeHtml(text) : text;
+      if (showFeedback && role==='bot' && logId) {
         const fb = document.createElement('div');
         fb.className = 'chat-feedback';
         fb.innerHTML = '<button class="feedback-btn" data-rating="up">&#128077;</button><button class="feedback-btn" data-rating="down">&#128078;</button>';
         fb.querySelectorAll('.feedback-btn').forEach(btn => btn.addEventListener('click', () => {
           fb.querySelectorAll('.feedback-btn').forEach(b => b.classList.remove('active'));
           btn.classList.add('active');
-          fetch('/api/chat-feedback', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ answer:text, rating:btn.dataset.rating, session_token:sessionStorage.getItem('gg_session_token') }) }).catch(()=>{});
+          fetch('/api/chat-feedback', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ log_id:logId, rating:btn.dataset.rating, session_token:sessionStorage.getItem('gg_session_token') }) }).catch(()=>{});
         }));
         msg.appendChild(fb);
       }
-      chatMessages.appendChild(msg);
-      chatMessages.scrollTop = chatMessages.scrollHeight;
+      box.appendChild(msg);
+      box.scrollTop = box.scrollHeight;
       return msg;
     }
 
@@ -945,12 +954,20 @@
       const typing = addChatMessage('bot', 'Thinking&hellip;');
       try {
         const res  = await fetch('/api/chat', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ question:text, session_token:sessionStorage.getItem('gg_session_token') }) });
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         typing.remove();
-        addChatMessage('bot', data.answer || 'Sorry, I could not process that.', true);
+        if (res.status === 401) {
+          addChatMessage('bot', escapeHtml(data.error || 'Please sign in again.'));
+          return;
+        }
+        if (!data.answer) {
+          addChatMessage('bot', escapeHtml(data.error || 'I could not look that up just now. Please try again, or email bookings@generationsgetawayfl.com.'));
+          return;
+        }
+        addChatMessage('bot', data.answer, true, data.log_id);
       } catch {
         typing.remove();
-        addChatMessage('bot', 'Having trouble connecting. Please try again or email bookings@generationsgetawayfl.com', true);
+        addChatMessage('bot', 'Having trouble connecting. Please try again or email bookings@generationsgetawayfl.com');
       } finally {
         chatInput.disabled = false; chatSend.disabled = false; chatInput.focus();
       }

@@ -3,206 +3,218 @@
  * ENDPOINT: POST /api/chat
  * USED BY: Guest Portal - Ask Us Tab (welcome.html)
  * ============================================================
- * PURPOSE:
- *   Powers the AI chatbot in the Ask Us tab of the Guest Portal.
- *
- * HOW IT WORKS:
- *   1. Guest types a question (e.g. 'What is the WiFi password?')
- *   2. First searches the Knowledge Base for a matching answer
- *      that Kyle has written
- *   3. If good match found: returns that answer directly
- *   4. If no match: asks Claude AI with property context
- *   5. If AI cannot answer: flags for Kyle follow-up
- *   6. Saves all conversations to chat_logs for Kyle to review
- *
- * DATABASE TABLES USED:
- *   - knowledge_base (searches for Q&A matches)
- *   - chat_logs      (saves all conversations)
- *   - guests         (identifies which guest is chatting)
+ * A signed-in guest asks a question. A strong knowledge-base
+ * match is returned as Kyle wrote it. Anything else is answered
+ * by Claude from the house knowledge only. If the model does
+ * not know, or the call fails, the question is saved as
+ * unanswered and emailed to the owner. The guest is told the
+ * hosts were contacted only when that email is accepted.
  */
 
+import crypto from 'crypto';
 import { supabase } from './_lib/supabase.js';
 import { setCors } from './_lib/cors.js';
+import { verifyGuestToken } from './_lib/guest-session.js';
+import { createMessage } from './_lib/anthropic.js';
+import { redactGuestPii } from './_lib/redact.js';
+import { contextEntries, directMatch } from './_lib/knowledge.js';
+import {
+  formatAnswerHtml,
+  guestFallbackCopy,
+  knowledgePrompt,
+  parseGuestModelReply,
+} from './_lib/chat-reply.js';
+import { sendUnansweredQuestion } from './_lib/email.js';
 
-// ── Rate limit: max 30 messages per hour per session ──
 const RATE_LIMIT = 30;
 
 export default async function handler(req, res) {
   setCors(req, res);
 
   if (req.method === 'OPTIONS') return res.status(200).end();
-  if (req.method !== 'POST')    return res.status(405).json({ error: 'Method not allowed.' });
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed.' });
 
   try {
-    const { question, session_token } = req.body;
+    const { question, session_token } = req.body || {};
 
-    // ── Validate inputs ──
     if (!question?.trim()) {
       return res.status(400).json({ error: 'Question is required.' });
     }
 
-    if (!session_token) {
-      return res.status(401).json({ error: 'Unauthorized.' });
+    const guestId = verifyGuestToken(session_token);
+    if (!guestId) {
+      return res.status(401).json({ error: 'Please sign in again.' });
     }
 
-    // ── Rate limit by session ──
+    const { data: guest, error: guestError } = await supabase
+      .from('guests')
+      .select('id, first_name, is_active')
+      .eq('id', guestId)
+      .maybeSingle();
+
+    if (guestError) throw guestError;
+    if (!guest || guest.is_active === false) {
+      return res.status(401).json({ error: 'Please sign in again.' });
+    }
+
     const oneHourAgo = new Date(Date.now() - 3600000).toISOString();
-    const { count } = await supabase
+    const { count, error: countError } = await supabase
       .from('chat_logs')
-      .select('*', { count: 'exact', head: true })
-      .eq('session_id', session_token)
+      .select('id', { count: 'exact', head: true })
+      .eq('guest_id', guest.id)
       .gte('created_at', oneHourAgo);
 
-    if (count >= RATE_LIMIT) {
+    if (countError) throw countError;
+    if ((count || 0) >= RATE_LIMIT) {
       return res.status(429).json({
-        answer: "You've sent a lot of messages! Please wait a few minutes before sending more, or contact us directly at bookings@generationsgetawayfl.com"
+        notified: false,
+        answer: formatAnswerHtml(
+          "You've sent a lot of messages. Please wait a bit before sending more, or email bookings@generationsgetawayfl.com."
+        ),
       });
     }
 
-    // ── Sanitize question ──
     const cleanQuestion = question.trim().replace(/<[^>]*>/g, '').substring(0, 500);
 
-    // ── Search knowledge base ──
-    const { data: kbResults } = await supabase
+    const { data: kbRows, error: kbError } = await supabase
       .from('knowledge_base')
-      .select('id, question, answer, keywords')
+      .select('id, question, answer, keywords, times_used, is_active')
       .eq('is_active', true);
 
-    const matched = findBestKBMatch(cleanQuestion, kbResults || []);
+    if (kbError) throw kbError;
+    const kb = kbRows || [];
+    const matched = directMatch(cleanQuestion, kb);
 
     let answer;
     let answerSource;
     let wasEscalated = false;
-    let generalSteps = null;
+    let notified = false;
+    let booking = null;
 
     if (matched) {
-      // ── KB match found ──
-      answer       = matched.answer;
+      answer = matched.answer;
       answerSource = 'knowledge_base';
-
-      // Update KB usage stats
       await supabase
         .from('knowledge_base')
         .update({
-          times_used:   (matched.times_used || 0) + 1,
+          times_used: (matched.times_used || 0) + 1,
           last_used_at: new Date().toISOString(),
         })
         .eq('id', matched.id);
-
     } else {
-      // ── No KB match — call Claude for general guidance ──
-      wasEscalated = true;
-      answerSource = 'escalated';
+      const context = contextEntries(cleanQuestion, kb);
+      const ai = await createMessage({
+        system: knowledgePrompt(context),
+        messages: [{ role: 'user', content: cleanQuestion }],
+        maxTokens: 1500,
+        effort: 'low',
+      });
 
-      const aiSteps = await getAIGeneralGuidance(cleanQuestion);
-      generalSteps  = aiSteps;
+      const parsed = ai.ok ? parseGuestModelReply(ai.text) : null;
+      const lookupFailed = !ai.ok || !parsed;
 
-      // ── Build the escalation response ──
-      answer = `That's a great question! I'll need to follow up on that for you. I've already notified our team at Generations Getaway LLC and someone will be in touch shortly.\n\n${aiSteps ? `In the meantime, here are some general steps you can try:\n\n${aiSteps}\n\n` : ''}Is there anything else I can help you with?`;
+      if (!ai.ok) {
+        console.error(
+          '[chat] model failed',
+          ai.status,
+          redactGuestPii(ai.error).slice(0, 300)
+        );
+      } else if (!parsed) {
+        console.error('[chat] model reply was not usable JSON');
+      }
 
-      // ── Notify admin of unanswered question ──
-      // TODO Phase 8: Send admin email notification
-      console.log(`[CHAT ESCALATION] Question: "${cleanQuestion}"`);
+      if (!lookupFailed && parsed.status === 'answered') {
+        answer = parsed.answer;
+        answerSource = 'ai';
+      } else {
+        wasEscalated = true;
+        answerSource = 'escalated';
+        booking = await currentBooking(guest.id);
+        const mailed = await sendUnansweredQuestion({
+          firstName: guest.first_name,
+          bookingLabel: bookingLabel(booking),
+          question: cleanQuestion,
+          idempotencyKey: escalationKey(guest.id, cleanQuestion),
+        });
+        notified = mailed?.success === true;
+        if (!notified) {
+          console.error('[chat] escalation email was not sent', mailed?.error || 'not accepted');
+        }
+        answer = guestFallbackCopy({ notified, lookupFailed });
+      }
     }
 
-    // ── Log to chat_logs ──
-    await supabase.from('chat_logs').insert({
-      question:               cleanQuestion,
+    const log = await insertChatLog({
+      guest_id: guest.id,
+      booking_id: booking?.id || null,
+      question: cleanQuestion,
       answer,
-      answer_source:          answerSource,
-      general_steps_provided: generalSteps,
-      was_escalated:          wasEscalated,
-      escalated_at:           wasEscalated ? new Date().toISOString() : null,
-      session_id:             session_token,
-      ip_address:             req.headers['x-forwarded-for']?.split(',')[0] || null,
-      user_agent:             req.headers['user-agent'] || null,
+      answer_source: answerSource,
+      was_escalated: wasEscalated,
+      escalated_at: wasEscalated ? new Date().toISOString() : null,
+      host_notified: notified,
+      session_id: crypto.createHash('sha256').update(String(session_token)).digest('hex'),
+      ip_address: req.headers['x-forwarded-for']?.split(',')[0]?.trim() || null,
+      user_agent: req.headers['user-agent'] || null,
     });
 
-    // ── Format answer for HTML display ──
-    const formattedAnswer = answer
-      .replace(/\n\n/g, '</p><p>')
-      .replace(/\n/g, '<br/>');
-
-    return res.status(200).json({ answer: `<p>${formattedAnswer}</p>` });
-
+    return res.status(200).json({
+      answer: formatAnswerHtml(answer),
+      notified,
+      log_id: log?.id || null,
+    });
   } catch (err) {
     console.error('[/api/chat]', err.message);
     return res.status(200).json({
-      answer: "I'm having a little trouble right now. Please try again in a moment, or contact us directly at <strong>bookings@generationsgetawayfl.com</strong>"
+      notified: false,
+      answer: formatAnswerHtml(guestFallbackCopy({ notified: false, lookupFailed: true })),
     });
   }
 }
 
-/**
- * Find the best matching knowledge base entry for a question.
- * Uses keyword matching and simple similarity scoring.
- * @param {string} question
- * @param {Array} kbEntries
- * @returns {Object|null}
- */
-function findBestKBMatch(question, kbEntries) {
-  if (!kbEntries.length) return null;
+async function currentBooking(guestId) {
+  const { data, error } = await supabase
+    .from('bookings')
+    .select('id, confirmation_id, request_id, check_in_date, check_out_date, status')
+    .eq('guest_id', guestId)
+    .in('status', ['confirmed', 'inquiry', 'pending', 'completed'])
+    .order('check_in_date', { ascending: false })
+    .limit(8);
 
-  const q = question.toLowerCase();
-  let   bestMatch = null;
-  let   bestScore = 0;
-
-  for (const entry of kbEntries) {
-    let score = 0;
-
-    // Check keywords array
-    const keywords = Array.isArray(entry.keywords) ? entry.keywords : [];
-    for (const kw of keywords) {
-      if (q.includes(kw.toLowerCase())) score += 3;
-    }
-
-    // Check question text similarity
-    const entryQ = entry.question.toLowerCase();
-    const qWords = q.split(/\s+/);
-    for (const word of qWords) {
-      if (word.length > 3 && entryQ.includes(word)) score += 1;
-    }
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestMatch = entry;
-    }
-  }
-
-  // Only return if score is meaningful
-  return bestScore >= 3 ? bestMatch : null;
+  if (error || !data?.length) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  const current = data.find(row => row.check_in_date <= today && row.check_out_date >= today);
+  if (current) return current;
+  const upcoming = data
+    .filter(row => row.check_in_date >= today)
+    .sort((a, b) => String(a.check_in_date).localeCompare(String(b.check_in_date)))[0];
+  return upcoming || data[0];
 }
 
-/**
- * Call Claude API for general guidance when question
- * is not in the knowledge base.
- * @param {string} question
- * @returns {string} General steps or guidance
- */
-async function getAIGeneralGuidance(question) {
-  try {
-    if (!process.env.ANTHROPIC_API_KEY) return null;
+function bookingLabel(booking) {
+  if (!booking) return null;
+  if (booking.confirmation_id) return String(booking.confirmation_id);
+  if (booking.request_id) return String(booking.request_id);
+  if (booking.check_in_date && booking.check_out_date) {
+    return `${booking.check_in_date} to ${booking.check_out_date}`;
+  }
+  return null;
+}
 
-    const response = await fetch('https://api.anthropic.com/v1/messages', {
-      method:  'POST',
-      headers: {
-        'Content-Type':      'application/json',
-        'x-api-key':         process.env.ANTHROPIC_API_KEY,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model:      'claude-sonnet-4-20250514',
-        max_tokens: 300,
-        system: `You are a helpful assistant for Generations Getaway LLC, a luxury short-term rental property in Fort Lauderdale, FL at 647 NE 16th Terrace. A guest has asked a question that isn't covered in the property's knowledge base. Provide 2-4 brief, practical general steps or suggestions they can try. Be warm, helpful, and concise. Do not make up specific details about the property. Format as a short numbered list. Do not include any preamble or closing remarks — just the numbered steps.`,
-        messages: [{ role: 'user', content: question }],
-      }),
-    });
+function escalationKey(guestId, question) {
+  const digest = crypto.createHash('sha256').update(question.toLowerCase()).digest('hex').slice(0, 24);
+  return `chat-escalation/${guestId}-${digest}`.slice(0, 256);
+}
 
-    const data = await response.json();
-    return data.content?.[0]?.text || null;
-
-  } catch {
-    // Silently fail — escalation message still goes through without AI steps
+async function insertChatLog(row) {
+  let result = await supabase.from('chat_logs').insert(row).select('id').single();
+  if (result.error && /host_notified/i.test(result.error.message || '')) {
+    const { host_notified, ...rest } = row;
+    result = await supabase.from('chat_logs').insert(rest).select('id').single();
+  }
+  if (result.error) {
+    console.error('[chat] could not record the question', result.error.message);
     return null;
   }
+  return result.data;
 }

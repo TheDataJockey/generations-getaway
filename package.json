@@ -6,7 +6,12 @@
   "engines": {
     "node": ">=18.x"
   },
+  "scripts": {
+    "test": "node --test api/_lib/*.test.js"
+  },
   "dependencies": {
-    "@supabase/supabase-js": "^2.39.0"
+    "@supabase/supabase-js": "^2.39.0",
+    "mammoth": "^1.13.1",
+    "unpdf": "^3.1.0"
   }
 }
