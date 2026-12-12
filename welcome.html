@@ -238,6 +238,10 @@
       .nav-logo-img { width: 36px; height: 36px; }
       .nav-logo-text { font-size: 0.68rem; letter-spacing: 0.04em; white-space: nowrap; }
     }
+    @media (max-width: 340px) {
+      /* The placeholder wraps to a third line on a 320px screen. */
+      .chat-input { min-height: 5.2rem; }
+    }
   </style>
 </head>
 <body>
@@ -731,7 +735,7 @@
           </div>
           <div class="chat-messages" id="chatMessages" role="log" aria-live="polite"></div>
           <div class="chat-input-row">
-            <textarea class="chat-input" id="chatInput" rows="2" placeholder="Ask about the pool, WiFi, appliances, local tips..." autocomplete="off" maxlength="500"></textarea>
+            <textarea class="chat-input" id="chatInput" rows="2" enterkeyhint="send" placeholder="Ask about the pool, WiFi, local tips…" autocomplete="off" maxlength="500"></textarea>
             <button class="btn btn-primary" id="chatSend" type="button">Send</button>
           </div>
         </div>
@@ -1000,7 +1004,15 @@
     }
 
     chatSend.addEventListener('click', sendMessage);
-    chatInput.addEventListener('keydown', (e) => { if (e.key==='Enter'&&!e.shiftKey) { e.preventDefault(); sendMessage(); } });
+    chatInput.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.shiftKey) return;
+      // A phone keyboard shows the Send button, so Enter stays a newline.
+      // On a desktop keyboard, Enter sends and Shift+Enter adds a line.
+      const touch = window.matchMedia('(pointer: coarse)').matches;
+      if (touch) return;
+      e.preventDefault();
+      sendMessage();
+    });
 
     document.getElementById('logoutBtn').addEventListener('click', () => {
       sessionStorage.removeItem('gg_session_token');

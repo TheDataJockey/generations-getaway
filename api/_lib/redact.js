@@ -7,10 +7,10 @@
 
 const EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
 
-// Exactly 10 digits, or +1 and those 10. Spaces, dots, dashes, and
-// parentheses may separate the groups. A following digit keeps a
-// longer number out of this pattern so a card can be checked whole.
-const PHONE_RE = /(?<!\d)(?:\+1[\s.-]?)?(?:\(\d{3}\)[\s.-]?|\d{3}[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)/g;
+// 10-digit numbers, a leading 1 or +1 (with or without a separator),
+// and 11 bare digits that start with 1. The leading 1 is part of the
+// match, so "1-716-555-0145" does not leave the "1-" behind.
+const PHONE_RE = /(?<!\d)(?:\+1[\s.-]?|1[\s.-])?(?:\(\d{3}\)[\s.-]?|\d{3}[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)|(?<!\d)1\d{10}(?!\d)/g;
 
 function luhnOk(digits) {
   let sum = 0;
@@ -28,11 +28,13 @@ function luhnOk(digits) {
   return sum % 10 === 0;
 }
 
-// 13–19 digits, spaces or dashes allowed between them. Only a number
-// that passes Luhn is treated as a card, so a random digit run stays.
+// 13–19 digits. Spaces, dashes, or dots may separate them, which covers
+// "4242 4242 4242 4242" and "4111.1111.1111.1111". Only a number that
+// passes Luhn is treated as a card, so a date, a price, a door code,
+// or a random digit run stays.
 function redactPaymentNumbers(text) {
-  return text.replace(/(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)/g, (match) => {
-    const digits = match.replace(/[ -]/g, '');
+  return text.replace(/(?<!\d)\d(?:[ .\-]?\d){12,18}(?!\d)/g, (match) => {
+    const digits = match.replace(/[ .\-]/g, '');
     if (digits.length < 13 || digits.length > 19 || !luhnOk(digits)) return match;
     return '[payment number removed]';
   });
