@@ -8,8 +8,10 @@
 
 export const ANTHROPIC_MODEL_DEFAULT = 'claude-sonnet-5-5';
 
-// The Messages API examples use this version header.
-// https://platform.claude.com/docs/en/api/messages
+// Anthropic's versioning guide recommends the latest API version.
+// As of Dec 2026 that is 2026-10-21, which is also the header in the
+// Messages API examples. 2023-06-01 is still a valid older version.
+// https://platform.claude.com/docs/en/api/versioning
 export const ANTHROPIC_VERSION = '2026-10-21';
 
 export function anthropicModel() {

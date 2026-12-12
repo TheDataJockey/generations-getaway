@@ -27,6 +27,27 @@ import {
 import { sendUnansweredQuestion } from './_lib/email.js';
 
 const RATE_LIMIT = 30;
+const HOUR_MS = 3600000;
+
+// Questions that could not be written to chat_logs. The hourly count
+// reads that table, so a failed insert would otherwise let the guest
+// keep going. This only covers the current server process; a failed
+// count query still refuses the question.
+const unloggedQuestions = new Map();
+
+function unloggedSince(guestId) {
+  const now = Date.now();
+  const stamps = (unloggedQuestions.get(guestId) || []).filter(stamp => now - stamp < HOUR_MS);
+  unloggedQuestions.set(guestId, stamps);
+  return stamps.length;
+}
+
+function noteUnlogged(guestId) {
+  const now = Date.now();
+  const stamps = (unloggedQuestions.get(guestId) || []).filter(stamp => now - stamp < HOUR_MS);
+  stamps.push(now);
+  unloggedQuestions.set(guestId, stamps);
+}
 
 export default async function handler(req, res) {
   setCors(req, res);
@@ -57,15 +78,23 @@ export default async function handler(req, res) {
       return res.status(401).json({ error: 'Please sign in again.' });
     }
 
-    const oneHourAgo = new Date(Date.now() - 3600000).toISOString();
+    const oneHourAgo = new Date(Date.now() - HOUR_MS).toISOString();
     const { count, error: countError } = await supabase
       .from('chat_logs')
       .select('id', { count: 'exact', head: true })
       .eq('guest_id', guest.id)
       .gte('created_at', oneHourAgo);
 
-    if (countError) throw countError;
-    if ((count || 0) >= RATE_LIMIT) {
+    if (countError) {
+      console.error('[chat] rate limit count failed', countError.message);
+      return res.status(429).json({
+        notified: false,
+        answer: formatAnswerHtml(
+          "I can't take another question just now. Please wait a few minutes and try again, or email bookings@generationsgetawayfl.com."
+        ),
+      });
+    }
+    if ((count || 0) + unloggedSince(guest.id) >= RATE_LIMIT) {
       return res.status(429).json({
         notified: false,
         answer: formatAnswerHtml(
@@ -75,6 +104,7 @@ export default async function handler(req, res) {
     }
 
     const cleanQuestion = question.trim().replace(/<[^>]*>/g, '').substring(0, 500);
+    const safeQuestion = redactGuestPii(cleanQuestion);
 
     const { data: kbRows, error: kbError } = await supabase
       .from('knowledge_base')
@@ -105,7 +135,7 @@ export default async function handler(req, res) {
       const context = contextEntries(cleanQuestion, kb);
       const ai = await createMessage({
         system: knowledgePrompt(context),
-        messages: [{ role: 'user', content: cleanQuestion }],
+        messages: [{ role: 'user', content: safeQuestion }],
         maxTokens: 1500,
         effort: 'low',
       });
@@ -133,8 +163,8 @@ export default async function handler(req, res) {
         const mailed = await sendUnansweredQuestion({
           firstName: guest.first_name,
           bookingLabel: bookingLabel(booking),
-          question: cleanQuestion,
-          idempotencyKey: escalationKey(guest.id, cleanQuestion),
+          question: safeQuestion,
+          idempotencyKey: escalationKey(guest.id, safeQuestion),
         });
         notified = mailed?.success === true;
         if (!notified) {
@@ -157,6 +187,7 @@ export default async function handler(req, res) {
       ip_address: req.headers['x-forwarded-for']?.split(',')[0]?.trim() || null,
       user_agent: req.headers['user-agent'] || null,
     });
+    if (!log) noteUnlogged(guest.id);
 
     return res.status(200).json({
       answer: formatAnswerHtml(answer),

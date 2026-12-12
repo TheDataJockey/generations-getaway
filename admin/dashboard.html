@@ -99,7 +99,22 @@
     }
     .form-control:focus { border-color: var(--blue-light); }
     .form-control::placeholder { color: var(--muted); }
-    select.form-control option { background: var(--navy); }
+    select.form-control option { background: var(--navy); color: var(--cream); }
+    /* WebKit paints a native select white and keeps the light text,
+       which hid the category names on the knowledge-base drafts. */
+    select.form-control,
+    .kb-draft select,
+    .kb-form select {
+      color-scheme: dark;
+      background-color: #1B2A4A;
+      color: #F4F7FB;
+    }
+    select.form-control option,
+    .kb-draft select option,
+    .kb-form select option {
+      background-color: #1B2A4A;
+      color: #F4F7FB;
+    }
     textarea.form-control { resize: vertical; min-height: 80px; }
     /* min-width:0 — a flex item will not shrink below its content width
        without it, which is what let a long <option> blow the layout out. */

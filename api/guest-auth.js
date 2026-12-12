@@ -483,6 +483,10 @@ export default async function handler(req, res) {
     // authentication. This one carries the guest id and an expiry inside
     // it, signed, so it can be verified without a database lookup.
     const token = makeGuestToken(matchedGuest.id);
+    if (!token) {
+      console.error('[guest-auth] No guest token secret is configured');
+      return res.status(500).json({ error: 'Sign-in is unavailable right now. Please try again shortly.' });
+    }
 
     // ── Log the successful login ──
     // audit_logs keeps the historical row. portal_sign_in_attempts is

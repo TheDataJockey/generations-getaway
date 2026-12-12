@@ -10,13 +10,18 @@ import crypto from 'crypto';
 const GUEST_SESSION_HOURS = 12;
 
 function guestTokenSecret() {
-  return process.env.SUPABASE_SERVICE_ROLE_KEY || 'unset-secret';
+  const dedicated = (process.env.GUEST_TOKEN_SECRET || '').trim();
+  if (dedicated) return dedicated;
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  return serviceKey || null;
 }
 
 export function makeGuestToken(guestId) {
+  const secret = guestTokenSecret();
+  if (!secret || !guestId) return null;
   const expires = Date.now() + GUEST_SESSION_HOURS * 3600 * 1000;
   const body = `${guestId}.${expires}`;
-  const sig = crypto.createHmac('sha256', guestTokenSecret())
+  const sig = crypto.createHmac('sha256', secret)
     .update(body)
     .digest('hex');
   return `${body}.${sig}`;
@@ -24,7 +29,8 @@ export function makeGuestToken(guestId) {
 
 /** Returns the guest id if the token is valid and unexpired, else null. */
 export function verifyGuestToken(token) {
-  if (!token || typeof token !== 'string') return null;
+  const secret = guestTokenSecret();
+  if (!secret || !token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
 
@@ -32,7 +38,7 @@ export function verifyGuestToken(token) {
   const expires = Number(expiresStr);
   if (!guestId || !Number.isFinite(expires) || Date.now() > expires) return null;
 
-  const expected = crypto.createHmac('sha256', guestTokenSecret())
+  const expected = crypto.createHmac('sha256', secret)
     .update(`${guestId}.${expiresStr}`)
     .digest('hex');
 
