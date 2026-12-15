@@ -527,6 +527,7 @@ export async function sendCheckoutReminder({ guest, booking }) {
       <tr><td class="check">☐</td><td>Load and start the dishwasher</td></tr>
       <tr><td class="check">☐</td><td>Take out any trash to the bins outside</td></tr>
       <tr><td class="check">☐</td><td>Turn off all lights, fans, and AC</td></tr>
+      <tr><td class="check">☐</td><td>Close all windows</td></tr>
       <tr><td class="check">☐</td><td>Lock all doors and windows</td></tr>
       <tr><td class="check">☐</td><td>Leave the keys/fobs on the kitchen counter (if applicable)</td></tr>
       <tr><td class="check">☐</td><td>Make sure the pool gate is latched</td></tr>
@@ -551,7 +552,7 @@ export async function sendCheckoutReminder({ guest, booking }) {
   </div>
 ${booking && booking.party_notice ? booking.party_notice : ''}</div></body></html>`;
 
-  const text = `Good morning ${guest.first_name}! Checkout is today by 11 AM. Please strip beds, load the dishwasher, take out trash, and lock up. Safe travels!`;
+  const text = `Good morning ${guest.first_name}! Checkout is today by 11 AM. Please strip beds, load the dishwasher, take out trash, close all windows, and lock up. Safe travels!`;
 
   return sendEmail({ to: guest.email, from: FROM_WELCOME, subject, html, text });
 }
