@@ -1,11 +1,16 @@
 /**
  * FILE: api/_lib/ical.js
- * SHARED BY: api/ical.js (private owner calendar feed)
+ * SHARED BY: api/pricing.js (private owner calendar feed)
  * ============================================================
  * PURPOSE:
  *   Builds a privacy-safe RFC 5545 iCalendar document from
  *   Generations Getaway bookings and blocked date ranges, and
  *   checks the feed token in constant time.
+ *
+ * WHY THIS LIVES BEHIND /api/pricing:
+ *   Vercel Hobby allows 12 serverless functions. The site already
+ *   uses that many api/*.js files, so the feed is served from the
+ *   existing pricing function via /api/ical and /api/calendar.ics.
  *
  * PRIVACY:
  *   The feed is for Kyle's calendar apps. SUMMARY / DESCRIPTION
@@ -15,6 +20,7 @@
  */
 
 import crypto from 'crypto';
+import { supabase } from './supabase.js';
 
 export const ICAL_PRODID = '-//Generations Getaway//Calendar//EN';
 export const ICAL_CALNAME = 'Generations Getaway';
@@ -230,4 +236,56 @@ export function readIcalToken(req) {
   if (typeof query === 'string') return query;
   if (Array.isArray(query) && typeof query[0] === 'string') return query[0];
   return '';
+}
+
+export function isIcalFeedRequest(req) {
+  const feed = req?.query?.feed;
+  if (feed === 'ical' || (Array.isArray(feed) && feed[0] === 'ical')) return true;
+  const url = String(req?.url || '');
+  return url.includes('/api/ical') || url.includes('/api/calendar.ics');
+}
+
+async function loadFeedRows() {
+  const [booked, blocked] = await Promise.all([
+    supabase
+      .from('bookings')
+      .select('id, status, check_in_date, check_out_date, booking_source, request_id, confirmation_id, guests(first_name)')
+      .in('status', ICAL_ACTIVE_STATUSES),
+    supabase
+      .from('pricing_overrides')
+      .select('id, label, start_date, end_date, is_blocked')
+      .eq('is_blocked', true),
+  ]);
+
+  if (booked.error) throw booked.error;
+  if (blocked.error) throw blocked.error;
+
+  return {
+    bookings: booked.data || [],
+    blocks: blocked.data || [],
+  };
+}
+
+export async function handleIcalFeed(req, res) {
+  res.setHeader('Cache-Control', 'private, no-store');
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return res.status(405).json({ error: 'Method not allowed.' });
+  }
+
+  const expected = process.env.GG_ICAL_TOKEN;
+  if (!icalTokenMatches(readIcalToken(req), expected)) {
+    return res.status(401).json({ error: 'Unauthorized.' });
+  }
+
+  try {
+    const { bookings, blocks } = await loadFeedRows();
+    const body = buildIcalCalendar({ bookings, blocks });
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    if (req.method === 'HEAD') return res.status(200).end();
+    return res.status(200).send(body);
+  } catch (err) {
+    console.error('[ical] feed failed:', err?.message || err);
+    return res.status(500).json({ error: 'Unable to build the calendar feed.' });
+  }
 }

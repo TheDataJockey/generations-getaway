@@ -78,7 +78,11 @@
     },
     {
       "source": "/api/calendar.ics",
-      "destination": "/api/ical"
+      "destination": "/api/pricing?feed=ical"
+    },
+    {
+      "source": "/api/ical",
+      "destination": "/api/pricing?feed=ical"
     }
   ]
 }

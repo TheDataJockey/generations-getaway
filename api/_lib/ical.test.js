@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import handler from '../ical.js';
 import {
   ICAL_ACTIVE_STATUSES,
   addDaysIso,
@@ -10,8 +9,10 @@ import {
   buildIcalCalendar,
   escapeIcalText,
   foldIcalLine,
+  handleIcalFeed,
   icalTokenMatches,
   isActiveIcalBooking,
+  isIcalFeedRequest,
 } from './ical.js';
 
 const NOW = new Date('2026-12-19T17:35:00.000Z');
@@ -61,7 +62,7 @@ test('an unset GG_ICAL_TOKEN never matches, even if the query token is empty', (
 test('missing, wrong, or unset tokens are rejected before any calendar is built', async () => {
   await withEnv({ GG_ICAL_TOKEN: undefined }, async () => {
     const res = mockRes();
-    await handler({ method: 'GET', query: { token: 'anything' } }, res);
+    await handleIcalFeed({ method: 'GET', query: { token: 'anything' } }, res);
     assert.equal(res.statusCode, 401);
     assert.equal(res.headers['Cache-Control'], 'private, no-store');
     assert.equal(res.body.error, 'Unauthorized.');
@@ -69,11 +70,11 @@ test('missing, wrong, or unset tokens are rejected before any calendar is built'
 
   await withEnv({ GG_ICAL_TOKEN: 'correct-feed-token' }, async () => {
     const missing = mockRes();
-    await handler({ method: 'GET', query: {} }, missing);
+    await handleIcalFeed({ method: 'GET', query: {} }, missing);
     assert.equal(missing.statusCode, 401);
 
     const wrong = mockRes();
-    await handler({ method: 'GET', query: { token: 'wrong-feed-token' } }, wrong);
+    await handleIcalFeed({ method: 'GET', query: { token: 'wrong-feed-token' } }, wrong);
     assert.equal(wrong.statusCode, 401);
     assert.equal(String(wrong.body).includes('BEGIN:VCALENDAR'), false);
   });
@@ -230,6 +231,13 @@ test('the feed never includes guest email, phone, payment amounts, or door codes
   }
   assert.equal(ics.includes('GG: Jordan'), true);
   assert.equal(ics.includes('RES-2001'), true);
+});
+
+test('calendar feed requests are recognized from the rewrite query or path', () => {
+  assert.equal(isIcalFeedRequest({ query: { feed: 'ical' } }), true);
+  assert.equal(isIcalFeedRequest({ url: '/api/ical?token=abc' }), true);
+  assert.equal(isIcalFeedRequest({ url: '/api/calendar.ics?token=abc' }), true);
+  assert.equal(isIcalFeedRequest({ query: {}, url: '/api/pricing' }), false);
 });
 
 test('a first name that is actually an email or phone is not used as the summary', () => {
