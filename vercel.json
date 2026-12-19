@@ -75,6 +75,14 @@
     {
       "source": "/activate",
       "destination": "/activate.html"
+    },
+    {
+      "source": "/api/calendar.ics",
+      "destination": "/api/pricing?feed=ical"
+    },
+    {
+      "source": "/api/ical",
+      "destination": "/api/pricing?feed=ical"
     }
   ]
 }

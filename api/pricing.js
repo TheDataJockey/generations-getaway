@@ -37,6 +37,7 @@
 
 import { supabase } from './_lib/supabase.js';
 import { setCors } from './_lib/cors.js';
+import { handleIcalFeed, isIcalFeedRequest } from './_lib/ical.js';
 
 /* ============================================================
    FALLBACK CONFIG — used only if the database is unreachable
@@ -468,6 +469,10 @@ export function computeQuote(cfg, { check_in, check_out, discount_code }) {
    HANDLER
    ============================================================ */
 export default async function handler(req, res) {
+  // Private owner calendar feed. Rewrites send /api/ical and
+  // /api/calendar.ics here so Hobby stays within 12 functions.
+  if (isIcalFeedRequest(req)) return handleIcalFeed(req, res);
+
   if (setCors(req, res)) return;
 
   // GET returns the dates the booking form should grey out.
