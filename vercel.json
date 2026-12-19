@@ -75,6 +75,10 @@
     {
       "source": "/activate",
       "destination": "/activate.html"
+    },
+    {
+      "source": "/api/calendar.ics",
+      "destination": "/api/ical"
     }
   ]
 }
