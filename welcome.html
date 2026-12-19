@@ -33,8 +33,9 @@
   <title>Guest Portal — Generations Getaway LLC</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300;1,400&family=Montserrat:wght@300;400;500&display=swap" rel="stylesheet"/>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300;1,400&family=Montserrat:wght@300;400;500;600;700&display=swap" rel="stylesheet"/>
   <link rel="stylesheet" href="/css/styles.css"/>
+  <link rel="stylesheet" href="/css/keypad-guide.css"/>
   <style>
     .login-screen {
       min-height: 100vh; display: flex; align-items: center; justify-content: center;
@@ -127,7 +128,8 @@
     .info-card-chevron { color: var(--muted); font-size: 0.75rem; transition: transform var(--transition); }
     .info-card.open .info-card-chevron { transform: rotate(180deg); }
     .info-card-body { padding: 0 1.8rem; max-height: 0; overflow: hidden; transition: max-height 0.45s ease, padding 0.3s ease; }
-    .info-card.open .info-card-body { padding: 1.5rem 1.8rem; max-height: 3000px; }
+    .info-card.open .info-card-body { padding: 1.5rem 1.8rem; max-height: 12000px; }
+    .guide-lead { font-size: 0.84rem; color: rgba(164,196,224,0.9); line-height: 1.75; margin-bottom: 1rem; }
     .info-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; padding: 0.85rem 0; border-bottom: 1px solid rgba(91,141,217,0.1); font-size: 0.84rem; }
     .info-row:last-child { border-bottom: none; padding-bottom: 0; }
     .info-row-label { color: var(--muted); flex-shrink: 0; min-width: 130px; }
@@ -398,6 +400,15 @@
             <div class="info-row"><span class="info-row-label">Your PIN Code</span><span class="info-row-value pin" id="doorPin">&#8943;</span></div>
             <div class="info-row"><span class="info-row-label">Lock Type</span><span class="info-row-value">Yale Assure &mdash; keyless entry</span></div>
             <div class="info-row"><span class="info-row-label">How to Enter</span><span class="info-row-value">Enter your 4-digit PIN on the keypad and press the Yale checkmark button</span></div>
+            <p class="guide-lead" style="margin-top:1.1rem;">
+              Sample code: <strong style="color:var(--sky);letter-spacing:0.18em;">1234</strong>
+              — your personal door code is sent before check-in. The graphic below uses that sample so the press order is easy to follow.
+            </p>
+            <div id="guestKeypadGuide" aria-label="Front door keypad guide with sample code 1234"></div>
+            <p class="kg-tap-hint">Tap the guide to view it full size. On a phone, scroll the full-size view to read every step.</p>
+            <div class="guide-actions">
+              <button type="button" id="keypadGuideOpen">View full size</button>
+            </div>
           </div>
         </div>
         <div class="info-card open">
@@ -439,11 +450,30 @@
           </div>
           <div class="info-card-body">
             <div class="info-row"><span class="info-row-label">Pool Hours</span><span class="info-row-value">8:00 AM &ndash; 10:00 PM<br/><span style="color:var(--muted);font-size:0.78rem;">Per Fort Lauderdale quiet hour regulations</span></span></div>
-            <div class="info-row"><span class="info-row-label">Heat &amp; Spa</span><span class="info-row-value">Pool, spa, and heat are controlled via the tablet outside</span></div>
+            <div class="info-row"><span class="info-row-label">Heat &amp; Spa</span><span class="info-row-value">Pool, spa, and heat are controlled in the iAquaLink app. Follow the visual guide below.</span></div>
             <div class="info-row"><span class="info-row-label">Outside Light</span><span class="info-row-value">Inside the house, the light switch for the outside light is located on the back wall near the laundry closet and is clearly labeled</span></div>
             <div class="info-row"><span class="info-row-label">String Lights</span><span class="info-row-value">Fence string lights are controlled by the remote on the trash pantry</span></div>
             <div class="info-row"><span class="info-row-label">Pool Towels</span><span class="info-row-value">In the basket by the laundry room</span></div>
             <div class="info-row"><span class="info-row-label">Plastic Cups</span><span class="info-row-value">In the bureau &mdash; no glass in or around the pool area</span></div>
+          </div>
+        </div>
+        <div class="info-card open">
+          <div class="info-card-header" role="button" tabindex="0" aria-expanded="true">
+            <span class="info-card-icon">&#128241;</span>
+            <span class="info-card-title">Pool &amp; Spa Heating Guide</span>
+            <span class="info-card-chevron">&#9660;</span>
+          </div>
+          <div class="info-card-body">
+            <p class="guide-lead">How to heat the pool and spa in the iAquaLink app. Tap the guide to view it full size, or download a copy for your phone.</p>
+            <figure class="guide-figure">
+              <img id="poolSpaGuideImg" src="/assets/gg-iaqualink-pool-spa-guide.png"
+                   alt="Generations Getaway Pool and Spa Guide showing how to heat the pool and spa in the iAquaLink app"
+                   width="1200" height="1400"/>
+            </figure>
+            <div class="guide-actions">
+              <button type="button" id="poolSpaGuideOpen">View full size</button>
+              <a href="/assets/gg-iaqualink-pool-spa-guide.png" download="gg-iaqualink-pool-spa-guide.png">Download guide</a>
+            </div>
           </div>
         </div>
         <div class="info-card open">
@@ -776,7 +806,69 @@
 
   </div><!-- end portalScreen -->
 
+  <div class="guide-lightbox" id="guideLightbox" hidden>
+    <button type="button" class="guide-lightbox-close" id="guideLightboxClose" aria-label="Close full-size guide">&times;</button>
+    <img id="guideLightboxImg" alt="Pool and Spa Guide, full size"/>
+  </div>
+  <div class="guide-lightbox keypad-full" id="keypadLightbox" hidden>
+    <button type="button" class="guide-lightbox-close" id="keypadLightboxClose" aria-label="Close full-size keypad guide">&times;</button>
+    <div id="keypadLightboxHost"></div>
+  </div>
+
   <script src="/js/main.js" defer></script>
+  <script type="module">
+    import { mountKeypadGuide, SAMPLE_PIN } from '/js/keypad-guide.js';
+
+    const keypadHost = document.getElementById('guestKeypadGuide');
+    if (keypadHost) mountKeypadGuide(keypadHost, { sample: true, pin: SAMPLE_PIN });
+
+    const lightbox = document.getElementById('guideLightbox');
+    const lightboxImg = document.getElementById('guideLightboxImg');
+    const poolImg = document.getElementById('poolSpaGuideImg');
+    function openGuideLightbox() {
+      if (!lightbox || !poolImg) return;
+      lightbox.hidden = false;
+      lightbox.classList.add('open');
+      lightboxImg.src = poolImg.src;
+    }
+    function closeGuideLightbox() {
+      if (!lightbox) return;
+      lightbox.classList.remove('open');
+      lightbox.hidden = true;
+    }
+    poolImg?.addEventListener('click', openGuideLightbox);
+    document.getElementById('poolSpaGuideOpen')?.addEventListener('click', openGuideLightbox);
+    document.getElementById('guideLightboxClose')?.addEventListener('click', closeGuideLightbox);
+    lightbox?.addEventListener('click', (e) => { if (e.target === lightbox) closeGuideLightbox(); });
+
+    const keypadLightbox = document.getElementById('keypadLightbox');
+    const keypadLightboxHost = document.getElementById('keypadLightboxHost');
+    let unmountKeypadLightbox = null;
+    function openKeypadLightbox() {
+      if (!keypadLightbox || !keypadLightboxHost) return;
+      keypadLightbox.hidden = false;
+      keypadLightbox.classList.add('open');
+      unmountKeypadLightbox?.();
+      keypadLightboxHost.innerHTML = '';
+      unmountKeypadLightbox = mountKeypadGuide(keypadLightboxHost, { sample: true, pin: SAMPLE_PIN, nativeSize: true });
+    }
+    function closeKeypadLightbox() {
+      if (!keypadLightbox) return;
+      keypadLightbox.classList.remove('open');
+      keypadLightbox.hidden = true;
+      unmountKeypadLightbox?.();
+      unmountKeypadLightbox = null;
+    }
+    keypadHost?.addEventListener('click', openKeypadLightbox);
+    document.getElementById('keypadGuideOpen')?.addEventListener('click', openKeypadLightbox);
+    document.getElementById('keypadLightboxClose')?.addEventListener('click', closeKeypadLightbox);
+    keypadLightbox?.addEventListener('click', (e) => { if (e.target === keypadLightbox) closeKeypadLightbox(); });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      closeGuideLightbox();
+      closeKeypadLightbox();
+    });
+  </script>
   <script type="module">
 
     // ── Constants ──

@@ -58,7 +58,8 @@
   <title>Admin Dashboard — Generations Getaway LLC</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"/>
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300;1,400&family=Montserrat:wght@300;400;500&display=swap" rel="stylesheet"/>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300;1,400&family=Montserrat:wght@300;400;500;600;700&display=swap" rel="stylesheet"/>
+  <link rel="stylesheet" href="/css/keypad-guide.css"/>
   <style>
     /* ── Reset & Base (no shared styles.css on admin to avoid conflicts) ── */
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -669,6 +670,7 @@
     .ai-btn:hover { background: rgba(91,141,217,0.25); }
 
     /* ── Modal ── */
+    #keypadGuideModal { z-index: 320; }
     .modal-overlay {
       display: none; position: fixed; inset: 0; z-index: 200;
       background: rgba(8,15,26,0.85); backdrop-filter: blur(4px);
@@ -696,6 +698,20 @@
     }
     .modal-close:hover { border-color: var(--blue-light); color: var(--sky); }
     .modal-body { padding: 2rem; }
+    .modal.keypad-modal { max-width: 920px; }
+    .keypad-tool-grid {
+      display: grid; grid-template-columns: minmax(240px, 320px) 1fr;
+      gap: 1.4rem; align-items: start;
+    }
+    .keypad-preview-panel {
+      background: rgba(13,27,46,0.55);
+      border: 1px solid rgba(91,141,217,0.18);
+      border-radius: 4px; padding: 0.8rem; min-width: 0;
+    }
+    .keypad-actions { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-top: 1rem; }
+    @media (max-width: 900px) {
+      .keypad-tool-grid { grid-template-columns: 1fr; }
+    }
     .modal-footer {
       padding: 1.2rem 2rem;
       border-top: 1px solid rgba(91,141,217,0.15);
@@ -759,6 +775,9 @@
       <div class="nav-section-label">Guests</div>
       <button class="nav-item" data-page="guests">
         <span class="nav-icon">👤</span> Guest List
+      </button>
+      <button class="nav-item" data-page="keypad-guide">
+        <span class="nav-icon">🔢</span> Keypad Guide
       </button>
       <button class="nav-item" data-page="duplicate-guests">
         <span class="nav-icon">👥</span> Possible Duplicates
@@ -1527,6 +1546,48 @@
     <!-- ═══════════════════════════════
          PAGE: ADMIN USERS
          ═══════════════════════════════ -->
+    <!-- ═══════════════════════════════
+         PAGE: KEYPAD GUIDE
+         Personalized Yale lock graphic for each guest.
+         Generated in the browser — no extra API function.
+         ═══════════════════════════════ -->
+    <div class="admin-page" id="page-keypad-guide">
+      <p style="font-size:0.82rem;color:var(--muted);line-height:1.7;margin-bottom:1.2rem;max-width:720px;">
+        Build a downloadable front-door keypad graphic for a guest.
+        Pick a booking, or type a first name and door code yourself.
+        Sample values for practice: Alex and 1234.
+      </p>
+      <div class="keypad-tool-grid">
+        <div class="panel">
+          <div class="panel-header"><span class="panel-title">Guest details</span></div>
+          <div class="panel-body">
+            <div class="form-group" style="margin-bottom:1rem;">
+              <label for="kgBookingSelect">Fill from a booking</label>
+              <select class="form-control" id="kgBookingSelect">
+                <option value="">Choose a booking…</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom:1rem;">
+              <label for="kgFirstName">Guest first name</label>
+              <input type="text" class="form-control" id="kgFirstName" maxlength="40" placeholder="Alex" autocomplete="off"/>
+            </div>
+            <div class="form-group" style="margin-bottom:1rem;">
+              <label for="kgPin">Door code</label>
+              <input type="text" class="form-control" id="kgPin" maxlength="8" inputmode="numeric" placeholder="1234" autocomplete="off"/>
+            </div>
+            <p id="kgStatus" style="font-size:0.75rem;color:var(--muted);min-height:1.2rem;line-height:1.6;"></p>
+            <div class="keypad-actions">
+              <button type="button" class="btn btn-primary" id="kgDownloadBtn">Download PNG</button>
+              <button type="button" class="btn btn-ghost" id="kgCopyBtn">Copy Image</button>
+            </div>
+          </div>
+        </div>
+        <div class="keypad-preview-panel">
+          <div id="kgPreview"></div>
+        </div>
+      </div>
+    </div>
+
     <div       <!-- ACCESS CODES PAGE -->
 
       <!-- REQUESTS PAGE -->
@@ -1612,6 +1673,13 @@
   <script type="module">
     // One shared placeholder-email rule for the browser and the API.
     import { isPlaceholderGuestEmail } from '/js/airbnb-placeholder.js';
+    import {
+      canCopyImage,
+      copyKeypadGuidePng,
+      downloadKeypadGuidePng,
+      mountKeypadGuide,
+      normalizePin,
+    } from '/js/keypad-guide.js';
 
     /**
      * Admin Dashboard — Main Controller
@@ -1680,6 +1748,7 @@
       activity:    'Recent <em>Activity</em>',
       calendar:    'Availability <em>Calendar</em>',
       guests:      'Guest <em>Management</em>',
+      'keypad-guide': 'Keypad <em>Guide</em>',
       'add-booking': 'New <em>Booking</em>',
       'portal-signins': 'Portal <em>Sign-ins</em>',
       'duplicate-guests': 'Possible <em>Duplicates</em>',
@@ -1711,6 +1780,7 @@
         case 'activity':    await loadActivity(); break;
         case 'calendar':    await renderCalendar(); break;
         case 'guests':      await loadGuests();     break;
+        case 'keypad-guide': await loadKeypadGuidePage(); break;
         case 'knowledge':   await loadKnowledge();  break;
         case 'chat-log':    await loadChatLog();    break;
         case 'events':      await loadEventSources(); break;
@@ -2829,6 +2899,10 @@
               <td class="col-actions"><div class="row-actions">
                 <button class="action-btn action-btn-view"
                   onclick="openBookingModal('${b.id}')">View</button>
+                ${b.door_pin ? `
+                  <button class="action-btn action-btn-view"
+                    onclick="openKeypadGuide('${h(b.guest_first || '')}','${h(b.door_pin)}')">Keypad</button>
+                ` : ''}
                 ${b.status === 'confirmed' && pay.key !== 'paid' && pay.key !== 'external' ? `
                   <button class="action-btn" style="background:rgba(46,95,163,0.2);border-color:rgba(46,95,163,0.4);color:var(--sky);"
                     data-stripe-booking="${h(b.id)}"
@@ -3158,6 +3232,10 @@
               <td>
                 <button class="action-btn action-btn-view"
                   onclick="editGuest('${g.id}')">Edit</button>
+                ${g.door_pin ? `
+                  <button class="action-btn action-btn-view"
+                    onclick="openKeypadGuide('${h(g.first_name || '')}','${h(g.door_pin)}')">Keypad</button>
+                ` : ''}
               </td>
             </tr>`).join('');
         } else {
@@ -4064,6 +4142,7 @@
                          letter-spacing:0.18em;"/>
               </div>
               <button class="btn btn-ghost" id="saveDoorPinBtn" data-booking="${data.id}">Save Code</button>
+              <button class="btn btn-primary" id="makeKeypadGuideBtn" type="button">Keypad Graphic</button>
               <div id="doorPinMsg" style="font-size:0.75rem;align-self:center;color:var(--muted);"></div>
             </div>
             <p style="margin-top:0.4rem;font-size:0.7rem;color:var(--muted);line-height:1.6;">
@@ -4335,6 +4414,14 @@
         // anything is committed or the guest is emailed.
         // Save the door code. Its own button and its own request, kept
         // apart from Save Changes so editing a PIN never reprices a stay.
+        var makeGuideBtn = document.getElementById('makeKeypadGuideBtn');
+        if (makeGuideBtn) {
+          makeGuideBtn.addEventListener('click', function () {
+            const pin = (document.getElementById('editDoorPin')?.value || data.door_pin || '').trim();
+            openKeypadGuide(data.guest_first || '', pin);
+          });
+        }
+
         var doorPinBtn = document.getElementById('saveDoorPinBtn');
         if (doorPinBtn) {
           doorPinBtn.addEventListener('click', async function () {
@@ -4813,6 +4900,154 @@
       });
     });
 
+    /* ── Keypad guide generator (client-side PNG) ─────────────── */
+    let kgUnmountPage = null;
+    let kgUnmountModal = null;
+    let kgModalState = { firstName: '', pin: '' };
+
+    function keypadGuideOptions() {
+      return {
+        firstName: document.getElementById('kgFirstName')?.value || '',
+        pin: document.getElementById('kgPin')?.value || '',
+      };
+    }
+
+    function setKeypadStatus(message, ok) {
+      const el = document.getElementById('kgStatus');
+      if (!el) return;
+      el.style.color = ok === false ? '#EF9A9A' : ok === true ? '#81C784' : 'var(--muted)';
+      el.textContent = message || '';
+    }
+
+    function refreshKeypadPreview() {
+      const host = document.getElementById('kgPreview');
+      if (!host) return;
+      kgUnmountPage?.();
+      const pin = normalizePin(document.getElementById('kgPin')?.value || '');
+      if (!pin) {
+        host.innerHTML = '<p class="kg-empty">Enter a 4 to 8 digit door code to preview the guide.</p>';
+        kgUnmountPage = null;
+        return;
+      }
+      kgUnmountPage = mountKeypadGuide(host, keypadGuideOptions());
+    }
+
+    async function loadKeypadGuidePage() {
+      const select = document.getElementById('kgBookingSelect');
+      if (select) {
+        if (!allBookings.length) {
+          try {
+            const res = await fetch('/api/admin?resource=bookings', { headers: authHeaders() });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok) allBookings = data.bookings || [];
+          } catch { /* preview still works with manual entry */ }
+        }
+        const current = select.value;
+        select.innerHTML = '<option value="">Choose a booking…</option>' +
+          allBookings.map(b => {
+            const name = `${b.guest_first || ''} ${b.guest_last || ''}`.trim() || 'Guest';
+            const stay = b.check_in_date ? formatDate(b.check_in_date) : '';
+            return `<option value="${h(b.id)}">${h(name)}${stay ? ' — ' + h(stay) : ''}</option>`;
+          }).join('');
+        if (current) select.value = current;
+      }
+      refreshKeypadPreview();
+      const copyBtn = document.getElementById('kgCopyBtn');
+      if (copyBtn) copyBtn.hidden = !canCopyImage();
+    }
+
+    window.openKeypadGuide = function(firstName, pin) {
+      const cleanPin = normalizePin(pin);
+      if (!cleanPin) {
+        alert('This guest does not have a 4 to 8 digit door code yet.');
+        return;
+      }
+      kgModalState = { firstName: firstName || '', pin: cleanPin };
+      const modal = document.getElementById('keypadGuideModal');
+      const note = document.getElementById('keypadGuideModalNote');
+      const title = document.getElementById('keypadGuideModalTitle');
+      if (title) title.textContent = firstName ? `Keypad Graphic — ${firstName}` : 'Keypad Graphic';
+      if (note) note.textContent = 'Download or copy this graphic and send it to the guest. The image is created in your browser.';
+      kgUnmountModal?.();
+      kgUnmountModal = mountKeypadGuide(document.getElementById('keypadGuideModalPreview'), kgModalState);
+      const copyBtn = document.getElementById('keypadGuideModalCopy');
+      if (copyBtn) copyBtn.hidden = !canCopyImage();
+      modal?.classList.add('open');
+    };
+
+    function closeKeypadGuideModal() {
+      document.getElementById('keypadGuideModal')?.classList.remove('open');
+      kgUnmountModal?.();
+      kgUnmountModal = null;
+    }
+
+    document.getElementById('kgBookingSelect')?.addEventListener('change', function () {
+      const booking = allBookings.find(b => b.id === this.value);
+      if (!booking) return;
+      document.getElementById('kgFirstName').value = booking.guest_first && booking.guest_first !== '—'
+        ? booking.guest_first : '';
+      document.getElementById('kgPin').value = booking.door_pin || '';
+      refreshKeypadPreview();
+    });
+    document.getElementById('kgFirstName')?.addEventListener('input', refreshKeypadPreview);
+    document.getElementById('kgPin')?.addEventListener('input', refreshKeypadPreview);
+
+    document.getElementById('kgDownloadBtn')?.addEventListener('click', async function () {
+      const opts = keypadGuideOptions();
+      if (!normalizePin(opts.pin)) { setKeypadStatus('Enter a 4 to 8 digit door code.', false); return; }
+      this.disabled = true;
+      setKeypadStatus('Creating PNG…');
+      try {
+        await downloadKeypadGuidePng(opts);
+        setKeypadStatus('PNG downloaded.', true);
+      } catch (err) {
+        setKeypadStatus(err.message || 'Could not create the PNG.', false);
+      } finally {
+        this.disabled = false;
+      }
+    });
+
+    document.getElementById('kgCopyBtn')?.addEventListener('click', async function () {
+      const opts = keypadGuideOptions();
+      if (!normalizePin(opts.pin)) { setKeypadStatus('Enter a 4 to 8 digit door code.', false); return; }
+      this.disabled = true;
+      setKeypadStatus('Copying image…');
+      try {
+        await copyKeypadGuidePng(opts);
+        setKeypadStatus('Image copied. Paste it into a text or email.', true);
+      } catch (err) {
+        setKeypadStatus(err.message || 'Could not copy the image.', false);
+      } finally {
+        this.disabled = false;
+      }
+    });
+
+    document.getElementById('closeKeypadGuideModal')?.addEventListener('click', closeKeypadGuideModal);
+    document.getElementById('keypadGuideModal')?.addEventListener('click', function (e) {
+      if (e.target === this) closeKeypadGuideModal();
+    });
+    document.getElementById('keypadGuideModalDownload')?.addEventListener('click', async function () {
+      this.disabled = true;
+      try { await downloadKeypadGuidePng(kgModalState); }
+      catch (err) { alert(err.message || 'Could not create the PNG.'); }
+      finally { this.disabled = false; }
+    });
+    document.getElementById('keypadGuideModalCopy')?.addEventListener('click', async function () {
+      this.disabled = true;
+      try { await copyKeypadGuidePng(kgModalState); }
+      catch (err) { alert(err.message || 'Could not copy the image.'); }
+      finally { this.disabled = false; }
+    });
+    document.getElementById('keypadGuideModalEdit')?.addEventListener('click', function () {
+      closeKeypadGuideModal();
+      showPage('keypad-guide');
+      const nameEl = document.getElementById('kgFirstName');
+      const pinEl = document.getElementById('kgPin');
+      if (nameEl) nameEl.value = kgModalState.firstName || '';
+      if (pinEl) pinEl.value = kgModalState.pin || '';
+      refreshKeypadPreview();
+    });
+
     // ── Init ──
     loadAdminInfo();
     loadDashboard();
@@ -4928,6 +5163,25 @@
       </div>
     </div>
   </div>
+<!-- Personalized keypad graphic modal -->
+<div class="modal-overlay" id="keypadGuideModal" role="dialog" aria-modal="true" aria-labelledby="keypadGuideModalTitle">
+  <div class="modal keypad-modal">
+    <div class="modal-header">
+      <h2 class="modal-title" id="keypadGuideModalTitle">Keypad Graphic</h2>
+      <button class="modal-close" id="closeKeypadGuideModal" aria-label="Close">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p id="keypadGuideModalNote" style="font-size:0.78rem;color:var(--muted);line-height:1.7;margin-bottom:1rem;"></p>
+      <div id="keypadGuideModalPreview"></div>
+      <div class="keypad-actions">
+        <button type="button" class="btn btn-primary" id="keypadGuideModalDownload">Download PNG</button>
+        <button type="button" class="btn btn-ghost" id="keypadGuideModalCopy">Copy Image</button>
+        <button type="button" class="btn btn-ghost" id="keypadGuideModalEdit">Edit details</button>
+      </div>
+    </div>
+  </div>
+</div>
+
   <script src="/js/admin-idle.js" defer></script>
 </body>
 </html>
