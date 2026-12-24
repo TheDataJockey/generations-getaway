@@ -422,7 +422,7 @@ export async function sendWelcomeEmail({ guest, booking }) {
     <hr class="divider"/>
 
     <p><span class="highlight">WiFi:</span> Details available in your Guest Portal after check-in.</p>
-    <p><span class="highlight">Pool & Spa:</span> Heated year-round. Controls are in the outdoor utility box.</p>
+    <p><span class="highlight">Pool & Spa:</span> Heated year-round. The pool and spa are controlled in the iAquaLink app. Step-by-step instructions are in the Pool &amp; Spa tab of the guest portal.</p>
     <p><span class="highlight">Questions?</span> Reply to this email or use the chat in your Guest Portal — we're always here.</p>
   </div>
   <div class="footer">
@@ -431,7 +431,7 @@ export async function sendWelcomeEmail({ guest, booking }) {
   </div>
 ${booking && booking.party_notice ? booking.party_notice : ''}</div></body></html>`;
 
-  const text = `Your stay at ${PROPERTY_NAME} begins in 3 days on ${formatDate(booking.check_in_date)}. Your door PIN is ${doorPin(guest, booking) || 'provided at check-in'}. Access your guest portal at ${portalUrl}.`;
+  const text = `Your stay at ${PROPERTY_NAME} begins in 3 days on ${formatDate(booking.check_in_date)}. Your door PIN is ${doorPin(guest, booking) || 'provided at check-in'}. Access your guest portal at ${portalUrl}. Pool & Spa: Heated year-round. The pool and spa are controlled in the iAquaLink app. Step-by-step instructions are in the Pool & Spa tab of the guest portal.`;
 
   return sendEmail({ to: guest.email, from: FROM_WELCOME, subject, html, text });
 }
