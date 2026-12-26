@@ -523,13 +523,12 @@ export async function sendCheckoutReminder({ guest, booking }) {
     <p>Before you go, please take care of the following:</p>
 
     <table class="checklist">
-      <tr><td class="check">☐</td><td>Strip beds and leave linens in a pile on the floor</td></tr>
-      <tr><td class="check">☐</td><td>Load and start the dishwasher</td></tr>
-      <tr><td class="check">☐</td><td>Turn off all lights, fans, and AC</td></tr>
+      <tr><td class="check">☐</td><td>Leave used bath towels and pool towels in the bathtub</td></tr>
+      <tr><td class="check">☐</td><td>Place any used dishes in the sink or dishwasher</td></tr>
+      <tr><td class="check">☐</td><td>Empty the refrigerator of any food you brought</td></tr>
+      <tr><td class="check">☐</td><td>Turn off all lights, fans, and AC in the back room</td></tr>
       <tr><td class="check">☐</td><td>Close all windows</td></tr>
-      <tr><td class="check">☐</td><td>Lock all doors and windows</td></tr>
-      <tr><td class="check">☐</td><td>Leave the keys/fobs on the kitchen counter (if applicable)</td></tr>
-      <tr><td class="check">☐</td><td>Make sure the pool gate is latched</td></tr>
+      <tr><td class="check">☐</td><td>Lock all doors and ensure the back gate is secure</td></tr>
     </table>
 
     <div class="info-card">
@@ -551,7 +550,7 @@ export async function sendCheckoutReminder({ guest, booking }) {
   </div>
 ${booking && booking.party_notice ? booking.party_notice : ''}</div></body></html>`;
 
-  const text = `Good morning ${guest.first_name}! Checkout is today by 11 AM. Please strip beds, load the dishwasher, close all windows, and lock up. Safe travels!`;
+  const text = `Good morning ${guest.first_name}! Checkout is today by 11 AM. Please leave used towels in the bathtub, place used dishes in the sink or dishwasher, close all windows, and lock up. Safe travels!`;
 
   return sendEmail({ to: guest.email, from: FROM_WELCOME, subject, html, text });
 }
