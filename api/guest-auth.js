@@ -29,9 +29,11 @@
  *     Creates a record in reservation_requests and emails Kyle.
  *   action='get_requests' - Returns the guest's pending requests
  *     to show in the My Reservation tab.
+ *   action='get_stay_feedback' / 'save_stay_feedback' - Read or
+ *     save the signed-in guest's Checkout-tab stay ratings.
  *
  * DATABASE TABLES USED:
- *   - guests, bookings, reservation_requests,
+ *   - guests, bookings, reservation_requests, stay_feedback,
  *     audit_logs, visitor_logs, portal_sign_in_attempts
  */
 
@@ -41,6 +43,12 @@ import { setCors } from './_lib/cors.js';
 import { makeGuestToken, verifyGuestToken } from './_lib/guest-session.js';
 import { isDeliverableGuestEmail } from './_lib/airbnb.js';
 import { applyEmailSafety } from './_lib/email.js';
+import {
+  STAY_FEEDBACK_SETUP_MESSAGE,
+  averageScore,
+  parseStayFeedbackInput,
+  stayFeedbackTableMissing,
+} from './_lib/stay-feedback.js';
 
 // ── Supabase admin client (service role — server only) ──
 
@@ -148,6 +156,151 @@ async function handleGetRequests(req, res, supabase) {
     .order('created_at', { ascending: false });
 
   return res.status(200).json({ requests: requests || [] });
+}
+
+const STAY_FEEDBACK_SELECT =
+  'id, booking_id, guest_id, ease_rating, experience_rating, cleanliness_rating, comments, created_at, updated_at';
+
+async function resolveStayFeedbackBooking(guestId, bookingId) {
+  if (bookingId) {
+    const { data, error } = await supabase
+      .from('bookings')
+      .select('id, guest_id, check_in_date, check_out_date, status')
+      .eq('id', bookingId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) return { error: 'Booking not found.', status: 404 };
+    if (String(data.guest_id) !== String(guestId)) {
+      return { error: 'That reservation is not on your account.', status: 403 };
+    }
+    return { booking: data };
+  }
+
+  const { data, error } = await supabase
+    .from('bookings')
+    .select('id, guest_id, check_in_date, check_out_date, status')
+    .eq('guest_id', guestId)
+    .in('status', ['confirmed', 'completed'])
+    .order('check_in_date', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) return { error: 'No current reservation found for stay feedback.', status: 404 };
+  return { booking: data };
+}
+
+function publicStayFeedback(row) {
+  if (!row) return null;
+  return {
+    ease_rating: row.ease_rating,
+    experience_rating: row.experience_rating,
+    cleanliness_rating: row.cleanliness_rating,
+    comments: row.comments || '',
+    average: averageScore(row),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+async function handleStayFeedback(req, res) {
+  try {
+    const body = req.body || {};
+    const guestId = verifyGuestToken(body.session_token);
+    if (!guestId) {
+      return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
+    }
+
+    const resolved = await resolveStayFeedbackBooking(guestId, body.booking_id || null);
+    if (resolved.error) return res.status(resolved.status).json({ error: resolved.error });
+    const booking = resolved.booking;
+
+    if (body.action === 'get_stay_feedback') {
+      const { data, error } = await supabase
+        .from('stay_feedback')
+        .select(STAY_FEEDBACK_SELECT)
+        .eq('booking_id', booking.id)
+        .maybeSingle();
+      if (stayFeedbackTableMissing(error)) {
+        return res.status(503).json({ error: STAY_FEEDBACK_SETUP_MESSAGE, setup_required: true });
+      }
+      if (error) throw error;
+      return res.status(200).json({
+        feedback: publicStayFeedback(data),
+        booking_id: booking.id,
+      });
+    }
+
+    const parsed = parseStayFeedbackInput(body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+
+    const now = new Date().toISOString();
+    const { data: existing, error: existingError } = await supabase
+      .from('stay_feedback')
+      .select('id')
+      .eq('booking_id', booking.id)
+      .maybeSingle();
+    if (stayFeedbackTableMissing(existingError)) {
+      return res.status(503).json({ error: STAY_FEEDBACK_SETUP_MESSAGE, setup_required: true });
+    }
+    if (existingError) throw existingError;
+
+    const row = {
+      guest_id: guestId,
+      booking_id: booking.id,
+      ease_rating: parsed.ease_rating,
+      experience_rating: parsed.experience_rating,
+      cleanliness_rating: parsed.cleanliness_rating,
+      comments: parsed.comments,
+      updated_at: now,
+    };
+
+    let saved;
+    if (existing?.id) {
+      const { data, error } = await supabase
+        .from('stay_feedback')
+        .update(row)
+        .eq('id', existing.id)
+        .eq('booking_id', booking.id)
+        .select(STAY_FEEDBACK_SELECT)
+        .single();
+      if (error) throw error;
+      saved = data;
+    } else {
+      const { data, error } = await supabase
+        .from('stay_feedback')
+        .insert(row)
+        .select(STAY_FEEDBACK_SELECT)
+        .single();
+      if (error) {
+        if (error.code === '23505') {
+          const retry = await supabase
+            .from('stay_feedback')
+            .update(row)
+            .eq('booking_id', booking.id)
+            .select(STAY_FEEDBACK_SELECT)
+            .single();
+          if (retry.error) throw retry.error;
+          saved = retry.data;
+        } else {
+          throw error;
+        }
+      } else {
+        saved = data;
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      updated: !!existing?.id,
+      feedback: publicStayFeedback(saved),
+      message: existing?.id
+        ? 'Your stay feedback was updated. Thank you.'
+        : 'Thank you — your stay feedback was saved.',
+    });
+  } catch (err) {
+    console.error('[guest-auth/stay-feedback]', err.message);
+    return res.status(500).json({ error: 'Could not save stay feedback. Please try again.' });
+  }
 }
 
 // ── Reservation request handler ──
@@ -285,6 +438,9 @@ export default async function handler(req, res) {
   }
   if (req.body?.action === 'cancellation_request') {
     return handleCancellationRequest(req, res);
+  }
+  if (req.body?.action === 'get_stay_feedback' || req.body?.action === 'save_stay_feedback') {
+    return handleStayFeedback(req, res);
   }
 
   // ── IP-level rate limit: max 20 attempts per hour ──

@@ -20,7 +20,7 @@
     9. My Stays         - Stay history and receipts
 
   CONNECTS TO:
-    - /api/guest-auth, /api/chat, /api/chat-feedback, /api/stay-feedback
+    - /api/guest-auth, /api/chat, /api/chat-feedback
     - /css/styles.css, /js/main.js
 -->
 <!DOCTYPE html>
@@ -1169,11 +1169,11 @@
       }
       if (form) form.querySelectorAll('button, textarea').forEach((el) => { el.disabled = false; });
       try {
-        const res = await fetch('/api/stay-feedback', {
+        const res = await fetch('/api/guest-auth', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            action: 'get',
+            action: 'get_stay_feedback',
             session_token: sessionStorage.getItem('gg_session_token'),
             booking_id: stayFeedbackBookingId,
           }),
@@ -1202,11 +1202,11 @@
       submit.disabled = true;
       setStayFeedbackMsg('', '');
       try {
-        const res = await fetch('/api/stay-feedback', {
+        const res = await fetch('/api/guest-auth', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            action: 'save',
+            action: 'save_stay_feedback',
             session_token: sessionStorage.getItem('gg_session_token'),
             booking_id: stayFeedbackBookingId,
             ease_rating: stayRatings.ease_rating,
