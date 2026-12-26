@@ -22,6 +22,7 @@
 
     GUESTS:
       Guest List     - All guests with search and filter
+      Stay Feedback  - Checkout-tab ratings and comments from guests
       Add Guest      - Add a new guest and booking manually (for direct
                        bookings via phone, email, Venmo, Zelle, etc.)
                        Includes payment tracking section
@@ -786,6 +787,9 @@
       <button class="nav-item" data-page="portal-signins">
         <span class="nav-icon">🔑</span> Portal Sign-ins
       </button>
+      <button class="nav-item" data-page="stay-feedback">
+        <span class="nav-icon">⭐</span> Stay Feedback
+      </button>
 
       <div class="nav-section-label">Content</div>
       <button class="nav-item" data-page="knowledge">
@@ -1106,6 +1110,47 @@
       </p>
       <div id="dupList">
         <div style="text-align:center;color:var(--muted);padding:2rem;">Loading...</div>
+      </div>
+    </div>
+
+    <!-- ═══════════════════════════════
+         PAGE: STAY FEEDBACK
+         Checkout-tab ratings from signed-in guests.
+         ═══════════════════════════════ -->
+    <div class="admin-page" id="page-stay-feedback">
+      <p id="stayFeedbackNote" style="font-size:0.75rem;color:var(--muted);margin:0 0 1rem;line-height:1.6;">
+        One response per reservation. Times are US Eastern.
+      </p>
+      <div class="stats-grid" id="stayFeedbackSummary">
+        <div class="stat-card"><div class="stat-value" id="sfTotal">—</div><div class="stat-label">Responses</div></div>
+        <div class="stat-card"><div class="stat-value" id="sfEase">—</div><div class="stat-label">Ease of staying</div></div>
+        <div class="stat-card"><div class="stat-value" id="sfExperience">—</div><div class="stat-label">Overall experience</div></div>
+        <div class="stat-card"><div class="stat-value" id="sfClean">—</div><div class="stat-label">Clean &amp; comfortable</div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">Submitted feedback</span>
+          <span id="stayFeedbackCount" style="font-size:0.75rem;color:var(--muted);"></span>
+        </div>
+        <div class="panel-body no-pad" style="overflow-x:auto;">
+          <table class="admin-table" id="stayFeedbackTable">
+            <thead>
+              <tr>
+                <th>Submitted (ET)</th>
+                <th>Guest</th>
+                <th>Stay</th>
+                <th>Ease</th>
+                <th>Experience</th>
+                <th>Clean</th>
+                <th>Average</th>
+                <th>Comments</th>
+              </tr>
+            </thead>
+            <tbody id="stayFeedbackBody">
+              <tr><td colspan="8" style="text-align:center;color:var(--muted);padding:2rem;">Loading...</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
 
@@ -1736,6 +1781,7 @@
           if (data.role === 'maintenance') {
             document.querySelector('[data-page="portal-signins"]')?.remove();
             document.querySelector('[data-page="duplicate-guests"]')?.remove();
+            document.querySelector('[data-page="stay-feedback"]')?.remove();
           }
         }
       } catch { /* silently fail */ }
@@ -1751,6 +1797,7 @@
       'keypad-guide': 'Keypad <em>Guide</em>',
       'add-booking': 'New <em>Booking</em>',
       'portal-signins': 'Portal <em>Sign-ins</em>',
+      'stay-feedback': 'Stay <em>Feedback</em>',
       'duplicate-guests': 'Possible <em>Duplicates</em>',
       'add-guest': 'Edit <em>Guest</em>',
       knowledge:   'Knowledge <em>Base</em>',
@@ -1788,6 +1835,7 @@
         case 'requests':      await loadRequests();     break;
         case 'add-booking':   await initAddBooking();    break;
         case 'portal-signins': await loadPortalSignIns(); break;
+        case 'stay-feedback': await loadStayFeedback(); break;
         case 'duplicate-guests': await loadDuplicateGuests(); break;
       }
     }
@@ -2256,6 +2304,75 @@
       clearTimeout(portalSigninTimer);
       portalSigninTimer = setTimeout(loadPortalSignIns, 250);
     });
+
+    function stayScore(n) {
+      return n == null || n === '' ? '—' : Number(n).toFixed(1);
+    }
+
+    async function loadStayFeedback() {
+      const body = document.getElementById('stayFeedbackBody');
+      const note = document.getElementById('stayFeedbackNote');
+      const count = document.getElementById('stayFeedbackCount');
+      if (!body) return;
+      try {
+        const res = await fetch('/api/admin?resource=stay-feedback', { headers: authHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+
+        const summary = data.summary || {};
+        const setStat = (id, value) => {
+          const el = document.getElementById(id);
+          if (el) el.textContent = value;
+        };
+        setStat('sfTotal', summary.total_responses == null ? '—' : String(summary.total_responses));
+        setStat('sfEase', stayScore(summary.avg_ease));
+        setStat('sfExperience', stayScore(summary.avg_experience));
+        setStat('sfClean', stayScore(summary.avg_cleanliness));
+
+        if (data.setup_required) {
+          if (note) note.textContent = data.message || 'Stay feedback starts after the database update is applied.';
+          if (count) count.textContent = '';
+          body.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:2rem;">No stay feedback recorded yet.</td></tr>';
+          return;
+        }
+
+        const rows = data.feedback || [];
+        if (count) count.textContent = rows.length
+          ? `${rows.length} response${rows.length === 1 ? '' : 's'}`
+          : 'No responses yet';
+        if (!rows.length) {
+          body.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--muted);padding:2rem;">No stay feedback recorded yet.</td></tr>';
+          return;
+        }
+
+        body.innerHTML = rows.map(function (row) {
+          const stay = row.check_in_date
+            ? formatDate(row.check_in_date) + ' – ' + formatDate(row.check_out_date)
+            : '—';
+          const reservation = row.reservation_number
+            ? '<div style="font-family:monospace;font-size:0.72rem;color:var(--muted);">' + h(row.reservation_number) + '</div>'
+            : '';
+          const comments = row.comments
+            ? h(row.comments)
+            : '<span style="color:var(--muted);">—</span>';
+          return '<tr>' +
+            '<td style="white-space:nowrap;">' + h(formatEastern(row.updated_at || row.created_at)) + '</td>' +
+            '<td>' + h(row.guest_name || 'Guest') +
+              (row.customer_number ? '<div style="font-family:monospace;font-size:0.72rem;color:var(--muted);">' + h(row.customer_number) + '</div>' : '') +
+            '</td>' +
+            '<td>' + h(stay) + reservation + '</td>' +
+            '<td>' + h(row.ease_rating) + '</td>' +
+            '<td>' + h(row.experience_rating) + '</td>' +
+            '<td>' + h(row.cleanliness_rating) + '</td>' +
+            '<td>' + h(stayScore(row.average)) + '</td>' +
+            '<td style="max-width:280px;white-space:normal;line-height:1.5;">' + comments + '</td>' +
+            '</tr>';
+        }).join('');
+      } catch (err) {
+        body.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#EF9A9A;padding:2rem;">' +
+          h(err.message) + '</td></tr>';
+      }
+    }
 
     function dupStayLine(stay) {
       const when = stay.check_in_date
