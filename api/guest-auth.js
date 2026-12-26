@@ -29,9 +29,12 @@
  *     Creates a record in reservation_requests and emails Kyle.
  *   action='get_requests' - Returns the guest's pending requests
  *     to show in the My Reservation tab.
+ *   action='stay_feedback_get' / 'stay_feedback_submit' -
+ *     Read or save Checkout-tab stay ratings for this guest's
+ *     reservation. One row per booking; a second submit updates it.
  *
  * DATABASE TABLES USED:
- *   - guests, bookings, reservation_requests,
+ *   - guests, bookings, reservation_requests, stay_feedback,
  *     audit_logs, visitor_logs, portal_sign_in_attempts
  */
 
@@ -41,6 +44,12 @@ import { setCors } from './_lib/cors.js';
 import { makeGuestToken, verifyGuestToken } from './_lib/guest-session.js';
 import { isDeliverableGuestEmail } from './_lib/airbnb.js';
 import { applyEmailSafety } from './_lib/email.js';
+import {
+  parseStayFeedbackInput,
+  stayFeedbackAverage,
+  stayFeedbackTableMissing,
+  STAY_FEEDBACK_SETUP_MESSAGE,
+} from './_lib/stay-feedback.js';
 
 // ── Supabase admin client (service role — server only) ──
 
@@ -261,6 +270,132 @@ async function handleReservationRequest(req, res, supabase) {
   return res.status(200).json({ success: true, request_number: reqRow.request_number });
 }
 
+const STAY_FEEDBACK_STATUSES = ['confirmed', 'paid', 'checked_in', 'completed'];
+
+function publicStayFeedback(row) {
+  if (!row) return null;
+  return {
+    ease_rating: row.ease_rating,
+    experience_rating: row.experience_rating,
+    comfort_rating: row.comfort_rating,
+    comments: row.comments || '',
+    average: stayFeedbackAverage(row),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+async function resolveStayFeedbackBooking(guestId, bookingId) {
+  if (bookingId) {
+    const { data: booking } = await supabase
+      .from('bookings')
+      .select('id, guest_id, status, check_in_date, check_out_date')
+      .eq('id', bookingId)
+      .maybeSingle();
+    if (!booking) return { error: 'Booking not found.', status: 404 };
+    if (String(booking.guest_id) !== String(guestId)) {
+      return { error: 'That reservation is not on your account.', status: 403 };
+    }
+    return { booking };
+  }
+
+  const { data: booking } = await supabase
+    .from('bookings')
+    .select('id, guest_id, status, check_in_date, check_out_date')
+    .eq('guest_id', guestId)
+    .in('status', STAY_FEEDBACK_STATUSES)
+    .order('check_in_date', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!booking) return { error: 'No reservation is on file for stay feedback.', status: 404 };
+  return { booking };
+}
+
+async function loadStayFeedbackRow(bookingId) {
+  const { data, error } = await supabase
+    .from('stay_feedback')
+    .select('ease_rating, experience_rating, comfort_rating, comments, created_at, updated_at')
+    .eq('booking_id', bookingId)
+    .maybeSingle();
+  return { data, error };
+}
+
+async function handleStayFeedback(req, res) {
+  try {
+    const body = req.body || {};
+    const guestId = verifyGuestToken(body.session_token);
+    if (!guestId) {
+      return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
+    }
+
+    const resolved = await resolveStayFeedbackBooking(guestId, body.booking_id || null);
+    if (resolved.error) return res.status(resolved.status).json({ error: resolved.error });
+    const booking = resolved.booking;
+
+    if (body.action === 'stay_feedback_get') {
+      const { data, error } = await loadStayFeedbackRow(booking.id);
+      if (error) {
+        if (stayFeedbackTableMissing(error)) {
+          return res.status(503).json({ error: STAY_FEEDBACK_SETUP_MESSAGE, setup_required: true });
+        }
+        throw error;
+      }
+      return res.status(200).json({
+        success: true,
+        booking_id: booking.id,
+        feedback: publicStayFeedback(data),
+      });
+    }
+
+    const parsed = parseStayFeedbackInput(body);
+    if (parsed.error) return res.status(400).json({ error: parsed.error });
+
+    const existing = await loadStayFeedbackRow(booking.id);
+    if (existing.error) {
+      if (stayFeedbackTableMissing(existing.error)) {
+        return res.status(503).json({ error: STAY_FEEDBACK_SETUP_MESSAGE, setup_required: true });
+      }
+      throw existing.error;
+    }
+
+    const { data, error } = await supabase
+      .from('stay_feedback')
+      .upsert({
+        guest_id: guestId,
+        booking_id: booking.id,
+        ease_rating: parsed.ease_rating,
+        experience_rating: parsed.experience_rating,
+        comfort_rating: parsed.comfort_rating,
+        comments: parsed.comments,
+      }, { onConflict: 'booking_id' })
+      .select('ease_rating, experience_rating, comfort_rating, comments, created_at, updated_at')
+      .single();
+
+    if (error) {
+      if (stayFeedbackTableMissing(error)) {
+        return res.status(503).json({ error: STAY_FEEDBACK_SETUP_MESSAGE, setup_required: true });
+      }
+      console.error('[guest-auth/stay-feedback] upsert failed:', error.message);
+      return res.status(500).json({ error: 'Could not save your feedback. Please try again.' });
+    }
+
+    const wasUpdate = !!existing.data;
+    return res.status(200).json({
+      success: true,
+      updated: wasUpdate,
+      booking_id: booking.id,
+      feedback: publicStayFeedback(data),
+      message: wasUpdate
+        ? 'Thank you. Your stay feedback was updated.'
+        : 'Thank you. Your stay feedback was saved.',
+    });
+  } catch (err) {
+    console.error('[guest-auth/stay-feedback]', err.message);
+    return res.status(500).json({ error: 'An unexpected error occurred. Please try again.' });
+  }
+}
+
 export default async function handler(req, res) {
   setCors(req, res);
 
@@ -285,6 +420,9 @@ export default async function handler(req, res) {
   }
   if (req.body?.action === 'cancellation_request') {
     return handleCancellationRequest(req, res);
+  }
+  if (req.body?.action === 'stay_feedback_get' || req.body?.action === 'stay_feedback_submit') {
+    return handleStayFeedback(req, res);
   }
 
   // ── IP-level rate limit: max 20 attempts per hour ──

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import stayFeedbackHandler from '../stay-feedback.js';
+import guestAuthHandler from '../guest-auth.js';
 import {
   clipStayComment,
   parseStayFeedbackInput,
@@ -85,16 +85,12 @@ test('a missing stay_feedback table is recognized', () => {
   assert.equal(stayFeedbackTableMissing({ message: 'permission denied' }), false);
 });
 
-test('guest stay-feedback rejects GET and a missing session before any database write', async () => {
-  const getRes = mockRes();
-  await stayFeedbackHandler({ method: 'GET', headers: {}, body: {} }, getRes);
-  assert.equal(getRes.statusCode, 405);
-
+test('guest stay-feedback rejects a missing session before any database write', async () => {
   const postRes = mockRes();
-  await stayFeedbackHandler({
+  await guestAuthHandler({
     method: 'POST',
     headers: {},
-    body: { action: 'submit', ease_rating: 5, experience_rating: 5, comfort_rating: 5 },
+    body: { action: 'stay_feedback_submit', ease_rating: 5, experience_rating: 5, comfort_rating: 5 },
   }, postRes);
   assert.equal(postRes.statusCode, 401);
   assert.match(postRes.body.error, /session has expired/i);
