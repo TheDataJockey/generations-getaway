@@ -14,13 +14,13 @@
     3. House Info       - Bedrooms, kitchen, trash days
     4. House Rules      - Full rules
     5. Safety           - Emergency numbers, exits
-    6. Checkout         - Interactive checklist
+    6. Checkout         - Interactive checklist and stay feedback
     7. My Reservation   - View booking, submit change/cancel requests
     8. Ask Us           - AI-powered chat
     9. My Stays         - Stay history and receipts
 
   CONNECTS TO:
-    - /api/guest-auth, /api/chat, /api/chat-feedback
+    - /api/guest-auth, /api/chat, /api/chat-feedback, /api/stay-feedback
     - /css/styles.css, /js/main.js
 -->
 <!DOCTYPE html>
@@ -178,6 +178,39 @@
     #chatSend { flex: 0 0 auto; white-space: nowrap; letter-spacing: 0.12em; padding: 0.75rem 1.2rem; font-size: 0.75rem; }
     .chat-input:focus { border-color: var(--blue-light); }
     .chat-input::placeholder { color: var(--muted); }
+    .stay-feedback-card {
+      background: rgba(27,42,74,0.4); border: 1px solid rgba(91,141,217,0.2);
+      border-radius: 4px; padding: 1.6rem 1.8rem 1.8rem; margin: 1.2rem 0 1rem;
+    }
+    .stay-feedback-card h3 {
+      font-family: var(--font-serif); font-size: 1.35rem; font-weight: 300;
+      margin: 0 0 0.35rem; color: var(--cream);
+    }
+    .stay-feedback-lead { font-size: 0.8rem; color: var(--muted); line-height: 1.7; margin: 0 0 1.2rem; }
+    .sf-question { padding: 0.85rem 0; border-bottom: 1px solid rgba(91,141,217,0.1); }
+    .sf-question:last-of-type { border-bottom: none; }
+    .sf-label { font-size: 0.84rem; color: rgba(164,196,224,0.9); margin-bottom: 0.55rem; }
+    .sf-stars { display: flex; gap: 0.35rem; }
+    .sf-star {
+      width: 2.4rem; height: 2.4rem; padding: 0; border: 1px solid rgba(91,141,217,0.25);
+      background: rgba(13,27,46,0.45); color: rgba(164,196,224,0.45); border-radius: 4px;
+      font-size: 1.15rem; line-height: 1; cursor: pointer;
+    }
+    .sf-star:hover, .sf-star:focus-visible { border-color: var(--blue-light); color: #FFD54F; outline: none; }
+    .sf-star[aria-checked="true"] { color: #FFD54F; border-color: rgba(255,213,79,0.45); background: rgba(255,213,79,0.08); }
+    .sf-comments-label { display: block; font-size: 0.62rem; letter-spacing: 0.18em; text-transform: uppercase; color: var(--blue-light); margin: 1.1rem 0 0.45rem; }
+    .sf-comments {
+      width: 100%; min-height: 5.5rem; resize: vertical; box-sizing: border-box;
+      background: rgba(27,42,74,0.6); border: 1px solid rgba(91,141,217,0.25);
+      color: var(--cream); padding: 0.75rem 1rem; font-family: var(--font-sans);
+      font-size: 0.82rem; outline: none; border-radius: 4px;
+    }
+    .sf-comments:focus { border-color: var(--blue-light); }
+    .sf-comments::placeholder { color: var(--muted); }
+    .sf-actions { display: flex; flex-wrap: wrap; gap: 0.8rem; align-items: center; margin-top: 1.1rem; }
+    .sf-status { font-size: 0.8rem; line-height: 1.6; color: var(--muted); min-height: 1.2rem; }
+    .sf-status.ok { color: #7FD1A4; }
+    .sf-status.err { color: #EF9A9A; }
     .review-card { display: none; background: linear-gradient(135deg, rgba(46,95,163,0.18), rgba(27,42,74,0.5)); border: 1px solid rgba(91,141,217,0.3); border-radius: 4px; padding: 3rem 2rem; text-align: center; }
     .review-stars { font-size: 2rem; letter-spacing: 0.2rem; color: #FFD54F; margin-bottom: 1.2rem; }
     .review-card h3 { font-family: var(--font-serif); font-size: 1.8rem; font-weight: 300; margin-bottom: 0.8rem; }
@@ -225,6 +258,8 @@
       .info-row { flex-direction: column; gap: 0.3rem; }
       .info-row-value { text-align: left; }
       .portal-content { padding: 1.5rem 1rem 4rem; }
+      .stay-feedback-card { padding: 1.2rem 1rem 1.4rem; }
+      .sf-star { width: 2.6rem; height: 2.6rem; }
       .chat-messages { height: 260px; }
       .chat-msg { max-width: 92%; font-size: 0.8rem; }
       .chatbot-header { padding: 1rem 1rem; }
@@ -632,13 +667,12 @@
           </div>
           <div class="info-card-body">
             <div class="checklist-progress">
-              <span id="checklistCount">0 of 9 complete</span>
+              <span id="checklistCount">0 of 8 complete</span>
               <div class="progress-bar-wrap"><div class="progress-bar" id="checklistBar" style="width:0%"></div></div>
             </div>
             <div id="checklistItems">
-              <label class="checklist-item"><input type="checkbox" data-checklist/> Strip all used bed linens and leave in a pile on the bedroom floor</label>
               <label class="checklist-item"><input type="checkbox" data-checklist/> Leave used bath towels and pool towels in the bathtub</label>
-              <label class="checklist-item"><input type="checkbox" data-checklist/> Run the dishwasher with all dirty dishes inside</label>
+              <label class="checklist-item"><input type="checkbox" data-checklist/> Place any used dishes in the sink or dishwasher</label>
               <label class="checklist-item"><input type="checkbox" data-checklist/> Empty the refrigerator of any food you brought</label>
               <label class="checklist-item"><input type="checkbox" data-checklist/> Turn off all lights, fans, and AC in the back room</label>
               <label class="checklist-item"><input type="checkbox" data-checklist/> Ensure the back gate is closed</label>
@@ -650,6 +684,28 @@
               Checkout time is <strong style="color:var(--sky)">11:00 AM Eastern</strong>.
               Late checkout may be available upon request &mdash; please contact us via the Ask Us tab.
             </p>
+          </div>
+        </div>
+        <div class="stay-feedback-card" id="stayFeedbackCard">
+          <h3>Stay <em style="font-style:italic;color:var(--sky);">Feedback</em></h3>
+          <p class="stay-feedback-lead">Three quick ratings help us keep the house easy, comfortable, and ready for the next stay. Comments are optional.</p>
+          <div class="sf-question" data-rating-field="ease_rating">
+            <div class="sf-label" id="sfEaseLabel">Overall ease of staying</div>
+            <div class="sf-stars" role="radiogroup" aria-labelledby="sfEaseLabel"></div>
+          </div>
+          <div class="sf-question" data-rating-field="experience_rating">
+            <div class="sf-label" id="sfExperienceLabel">Overall experience</div>
+            <div class="sf-stars" role="radiogroup" aria-labelledby="sfExperienceLabel"></div>
+          </div>
+          <div class="sf-question" data-rating-field="comfort_rating">
+            <div class="sf-label" id="sfComfortLabel">Clean &amp; comfortable</div>
+            <div class="sf-stars" role="radiogroup" aria-labelledby="sfComfortLabel"></div>
+          </div>
+          <label class="sf-comments-label" for="stayFeedbackComments">Comments <span style="letter-spacing:0;text-transform:none;color:var(--muted);">(optional)</span></label>
+          <textarea id="stayFeedbackComments" class="sf-comments" maxlength="2000" placeholder="Anything we should know about the house or your stay?"></textarea>
+          <div class="sf-actions">
+            <button type="button" class="btn btn-primary" id="stayFeedbackSubmit">Submit Feedback</button>
+            <div class="sf-status" id="stayFeedbackStatus" role="status" aria-live="polite"></div>
           </div>
         </div>
         <div class="review-card" id="reviewCard">
@@ -993,6 +1049,7 @@
       addChatMessage('bot', `Welcome, ${escapeHtml(guest.first_name || 'Guest')}! I&rsquo;m here to help with the house. Ask me anything from the house guide.`);
       populateStayHistory(guest);
       initReservationTab(guest);
+      initStayFeedback(guest);
     }
 
     // TAB NAVIGATION
@@ -1030,6 +1087,152 @@
     }
     checklistItems.forEach(cb => cb.addEventListener('change', () => { cb.closest('.checklist-item').classList.toggle('done', cb.checked); updateProgress(); }));
     updateProgress();
+
+    // STAY FEEDBACK
+    const stayFeedbackRatings = { ease_rating: 0, experience_rating: 0, comfort_rating: 0 };
+    let stayFeedbackGuest = null;
+    let stayFeedbackReady = false;
+
+    function paintStayStars(field) {
+      const group = document.querySelector(`[data-rating-field="${field}"] .sf-stars`);
+      if (!group) return;
+      group.querySelectorAll('.sf-star').forEach((btn) => {
+        const value = Number(btn.dataset.value);
+        btn.setAttribute('aria-checked', value <= stayFeedbackRatings[field] ? 'true' : 'false');
+      });
+    }
+
+    function buildStayStars() {
+      document.querySelectorAll('[data-rating-field]').forEach((row) => {
+        const field = row.dataset.ratingField;
+        const group = row.querySelector('.sf-stars');
+        if (!group || group.childElementCount) return;
+        for (let n = 1; n <= 5; n++) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'sf-star';
+          btn.dataset.value = String(n);
+          btn.setAttribute('role', 'radio');
+          btn.setAttribute('aria-label', `${n} star${n === 1 ? '' : 's'}`);
+          btn.setAttribute('aria-checked', 'false');
+          btn.innerHTML = '&#9733;';
+          btn.addEventListener('click', () => {
+            stayFeedbackRatings[field] = n;
+            paintStayStars(field);
+          });
+          group.appendChild(btn);
+        }
+      });
+    }
+
+    function setStayFeedbackStatus(text, kind) {
+      const el = document.getElementById('stayFeedbackStatus');
+      if (!el) return;
+      el.textContent = text || '';
+      el.className = 'sf-status' + (kind ? ' ' + kind : '');
+    }
+
+    function applyStayFeedback(feedback) {
+      stayFeedbackRatings.ease_rating = feedback?.ease_rating || 0;
+      stayFeedbackRatings.experience_rating = feedback?.experience_rating || 0;
+      stayFeedbackRatings.comfort_rating = feedback?.comfort_rating || 0;
+      paintStayStars('ease_rating');
+      paintStayStars('experience_rating');
+      paintStayStars('comfort_rating');
+      const comments = document.getElementById('stayFeedbackComments');
+      if (comments) comments.value = feedback?.comments || '';
+      const btn = document.getElementById('stayFeedbackSubmit');
+      if (btn) {
+        btn.textContent = feedback ? 'Update Feedback' : 'Submit Feedback';
+        btn.dataset.saved = feedback ? '1' : '0';
+      }
+    }
+
+    async function initStayFeedback(guest) {
+      stayFeedbackGuest = guest;
+      stayFeedbackReady = false;
+      buildStayStars();
+      applyStayFeedback(null);
+      setStayFeedbackStatus('');
+      const token = sessionStorage.getItem('gg_session_token');
+      if (!token) {
+        setStayFeedbackStatus('Please sign in again to leave stay feedback.', 'err');
+        return;
+      }
+      if (!guest?.booking_id) {
+        setStayFeedbackStatus('Stay feedback opens once a reservation is on file.', 'err');
+        return;
+      }
+      try {
+        const res = await fetch('/api/stay-feedback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'get',
+            session_token: token,
+            booking_id: guest.booking_id,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setStayFeedbackStatus(data.error || 'Could not load your saved feedback.', 'err');
+          return;
+        }
+        stayFeedbackReady = true;
+        if (data.feedback) {
+          applyStayFeedback(data.feedback);
+          setStayFeedbackStatus('Your saved ratings are shown below. You can update them anytime.', 'ok');
+        }
+      } catch {
+        setStayFeedbackStatus('Could not load your saved feedback.', 'err');
+      }
+    }
+
+    document.getElementById('stayFeedbackSubmit')?.addEventListener('click', async () => {
+      const btn = document.getElementById('stayFeedbackSubmit');
+      const token = sessionStorage.getItem('gg_session_token');
+      if (!token || !stayFeedbackGuest?.booking_id) {
+        setStayFeedbackStatus('Please sign in again to leave stay feedback.', 'err');
+        return;
+      }
+      if (!stayFeedbackRatings.ease_rating || !stayFeedbackRatings.experience_rating || !stayFeedbackRatings.comfort_rating) {
+        setStayFeedbackStatus('Please rate all three questions from 1 to 5 stars.', 'err');
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+      try {
+        const res = await fetch('/api/stay-feedback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'submit',
+            session_token: token,
+            booking_id: stayFeedbackGuest.booking_id,
+            ease_rating: stayFeedbackRatings.ease_rating,
+            experience_rating: stayFeedbackRatings.experience_rating,
+            comfort_rating: stayFeedbackRatings.comfort_rating,
+            comments: document.getElementById('stayFeedbackComments')?.value || '',
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setStayFeedbackStatus(data.error || 'Could not save your feedback. Please try again.', 'err');
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = document.getElementById('stayFeedbackSubmit')?.dataset.saved === '1'
+              ? 'Update Feedback' : 'Submit Feedback';
+          }
+          return;
+        }
+        stayFeedbackReady = true;
+        applyStayFeedback(data.feedback);
+        setStayFeedbackStatus(data.message || 'Thank you. Your stay feedback was saved.', 'ok');
+      } catch {
+        setStayFeedbackStatus('Connection error. Please try again.', 'err');
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
 
     // CHATBOT
     const chatInput = document.getElementById('chatInput');
