@@ -66,6 +66,7 @@ test('public build copies guest pages and omits internal files', () => {
   const privacy = readFileSync(join(OUT, 'privacy.html'), 'utf8');
   assert.match(privacy, /for security/);
   assert.doesNotMatch(privacy, /rate-limiting repeated attempts/);
+  assert.doesNotMatch(privacy, /Rate-limiting/);
   assert.doesNotMatch(privacy, /guest portal and admin area/);
   assert.doesNotMatch(privacy, /Security logs/);
   assert.doesNotMatch(privacy, /Visit records/);
