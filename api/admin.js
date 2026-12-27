@@ -27,11 +27,12 @@
  *                PATCH - Approve or decline a request
  *   users         GET  - Admin user list (super_admin only)
  *                PATCH - Enable/disable admin user
+ *   stay-feedback GET  - Guest stay ratings from the portal
  *
  * DATABASE TABLES USED:
  *   - admin_users, guests, bookings, knowledge_base,
  *     chat_logs, event_source_settings, reservation_requests,
- *     audit_logs
+ *     stay_feedback, audit_logs
  */
 
 import crypto from 'crypto';
@@ -63,6 +64,12 @@ import {
   splitGuide,
 } from './_lib/knowledge.js';
 import { textFromUpload } from './_lib/guide-file.js';
+import {
+  stayFeedbackAverage,
+  stayFeedbackTableMissing,
+  summarizeStayFeedback,
+  STAY_FEEDBACK_SETUP_MESSAGE,
+} from './_lib/stay-feedback.js';
 
 const ADMIN_CORS_OPTS = {
   methods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
@@ -213,6 +220,7 @@ async function route(req, res) {
     case 'party':            return handleParty(req, res, token);
     case 'portal-signins':   return handlePortalSignIns(req, res, token);
     case 'duplicate-guests': return handleDuplicateGuests(req, res, token);
+    case 'stay-feedback':    return handleStayFeedback(req, res, token);
     case 'pricing-all':
     case 'season':
     case 'settings':
@@ -3235,5 +3243,71 @@ async function handleDuplicateGuests(req, res, token) {
   } catch (err) {
     console.error('[admin/duplicate-guests]', err.message);
     return res.status(500).json({ error: 'Could not update that duplicate pair.' });
+  }
+}
+
+// ════════════════════════════════════
+// STAY FEEDBACK
+// Guest ratings from the portal Checkout tab. Newest first.
+// ════════════════════════════════════
+async function handleStayFeedback(req, res, token) {
+  const auth = await validateAdminToken(token, 'family_admin');
+  if (auth.error) return res.status(auth.status).json({ error: auth.error });
+  if (req.method !== 'GET') return res.status(405).json({ error: 'Method not allowed.' });
+
+  try {
+    const { data, error } = await supabase
+      .from('stay_feedback')
+      .select(`
+        id, created_at, updated_at,
+        ease_rating, experience_rating, comfort_rating, comments,
+        guests ( first_name, last_name ),
+        bookings ( check_in_date, check_out_date, confirmation_id, request_id )
+      `)
+      .order('updated_at', { ascending: false })
+      .limit(300);
+
+    if (error) {
+      if (stayFeedbackTableMissing(error)) {
+        return res.status(200).json({
+          setup_required: true,
+          feedback: [],
+          summary: summarizeStayFeedback([]),
+          message: STAY_FEEDBACK_SETUP_MESSAGE,
+        });
+      }
+      throw error;
+    }
+
+    const feedback = (data || []).map((row) => {
+      const guest = row.guests;
+      const booking = row.bookings;
+      const guestName = guest
+        ? [guest.first_name, guest.last_name].filter(Boolean).join(' ')
+        : 'Guest';
+      return {
+        id: row.id,
+        guest_name: guestName || 'Guest',
+        reservation_number: booking?.confirmation_id || booking?.request_id || null,
+        check_in_date: booking?.check_in_date || null,
+        check_out_date: booking?.check_out_date || null,
+        ease_rating: row.ease_rating,
+        experience_rating: row.experience_rating,
+        comfort_rating: row.comfort_rating,
+        average: stayFeedbackAverage(row),
+        comments: row.comments || '',
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      };
+    });
+
+    return res.status(200).json({
+      setup_required: false,
+      feedback,
+      summary: summarizeStayFeedback(data || []),
+    });
+  } catch (err) {
+    console.error('[admin/stay-feedback]', err.message);
+    return res.status(500).json({ error: 'Could not load stay feedback.' });
   }
 }
