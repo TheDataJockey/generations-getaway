@@ -4,10 +4,16 @@ import {
   LAS_OLAS_BRIDGE_NOTICE,
   LAS_OLAS_BRIDGE_WINDOW_END,
   LAS_OLAS_BRIDGE_WINDOW_START,
+  applyPortalTravelNotice,
   lasOlasBridgeNoticeForStay,
   stayOverlapsLasOlasBridgeClosure,
 } from './stay-notices.js';
 import { buildDayBeforeReminder, buildWelcomeEmail } from './email.js';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 
 const guest = { first_name: 'Alex', last_name: 'Rivera', email: 'guest@example.com', door_pin: '2468' };
 
@@ -92,4 +98,45 @@ test('pre-arrival copy stays free of internal operational notes', () => {
     assert.doesNotMatch(body, /take (the )?garbage out/i);
     assert.doesNotMatch(body, /roll (the )?bins/i);
   }
+});
+
+function fakePortalRoot() {
+  const banner = { hidden: true, textContent: '' };
+  const text = { textContent: '' };
+  return {
+    banner,
+    text,
+    getElementById(id) {
+      if (id === 'travelNotice') return banner;
+      if (id === 'travelNoticeText') return text;
+      return null;
+    },
+  };
+}
+
+test('guest portal shows the travel notice for an overlapping stay', () => {
+  const root = fakePortalRoot();
+  const result = applyPortalTravelNotice(booking('2027-01-18', '2027-01-22'), root);
+  assert.equal(result.visible, true);
+  assert.equal(result.text, LAS_OLAS_BRIDGE_NOTICE);
+  assert.equal(root.banner.hidden, false);
+  assert.equal(root.text.textContent, LAS_OLAS_BRIDGE_NOTICE);
+});
+
+test('guest portal hides the travel notice for a non-overlapping stay', () => {
+  const root = fakePortalRoot();
+  const result = applyPortalTravelNotice(booking('2027-03-10', '2027-03-14'), root);
+  assert.equal(result.visible, false);
+  assert.equal(result.text, '');
+  assert.equal(root.banner.hidden, true);
+  assert.equal(root.text.textContent, '');
+});
+
+test('guest portal page uses the shared stay-notice helper', () => {
+  const html = readFileSync(join(ROOT, 'welcome.html'), 'utf8');
+  assert.match(html, /from '\/js\/stay-notices\.js'/);
+  assert.match(html, /applyPortalTravelNotice\(guest\)/);
+  assert.match(html, /id="travelNotice"/);
+  assert.doesNotMatch(html, /2027-01-10/);
+  assert.doesNotMatch(html, /Las Olas Bridge will be closed/);
 });
