@@ -1,6 +1,6 @@
 {
-  "buildCommand": "npm install",
-  "outputDirectory": ".",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
   "trailingSlash": false,
   "crons": [
     {

@@ -1,0 +1,6 @@
+# Keep internal files out of the deployment upload.
+# /api stays uploaded so serverless functions still run.
+# scripts/ must stay uploaded because the build command copies public files.
+_archive/
+db/
+README.md
