@@ -42,6 +42,7 @@
  */
 
 import { isDeliverableGuestEmail, isPlaceholderGuestEmail } from './airbnb.js';
+import { lasOlasBridgeNoticeForStay, lasOlasBridgeNoticeHtml } from './stay-notices.js';
 
 const RESEND_API_KEY  = process.env.RESEND_API_KEY;
 const BASE_URL        = 'https://www.generationsgetawayfl.com';
@@ -368,9 +369,11 @@ export async function sendUnansweredQuestion({ firstName, bookingLabel, question
 // ════════════════════════════════════════════════════════
 // TEMPLATE 3 — Welcome Email (3 days before check-in)
 // ════════════════════════════════════════════════════════
-export async function sendWelcomeEmail({ guest, booking }) {
+export function buildWelcomeEmail({ guest, booking }) {
   const subject = `Your stay is almost here — ${PROPERTY_NAME}`;
   const portalUrl = `${BASE_URL}/welcome.html`;
+  const bridgeNotice = lasOlasBridgeNoticeForStay(booking);
+  const bridgeNoticeHtml = lasOlasBridgeNoticeHtml(booking);
 
   const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>${emailStyles}</head>
 <body><div class="wrapper">
@@ -411,6 +414,8 @@ export async function sendWelcomeEmail({ guest, booking }) {
     <p style="font-family:Georgia,serif;font-size:16px;font-style:italic;color:#A8C4E0;line-height:1.8;">"${booking.welcome_note}"</p>
     <hr class="divider"/>` : ''}
 
+    ${bridgeNoticeHtml}
+
     <p>Your <span class="highlight">Guest Portal</span> has everything you need — WiFi password, pool instructions, house rules, local recommendations, and a direct chat with us:</p>
 
     <div style="text-align:center;margin:24px 0;">
@@ -431,16 +436,24 @@ export async function sendWelcomeEmail({ guest, booking }) {
   </div>
 ${booking && booking.party_notice ? booking.party_notice : ''}</div></body></html>`;
 
-  const text = `Your stay at ${PROPERTY_NAME} begins in 3 days on ${formatDate(booking.check_in_date)}. Your door PIN is ${doorPin(guest, booking) || 'provided at check-in'}. Access your guest portal at ${portalUrl}. Pool & Spa: Heated year-round. The pool and spa are controlled in the iAquaLink app. Step-by-step instructions are in the Pool & Spa tab of the guest portal.`;
+  const text = `Your stay at ${PROPERTY_NAME} begins in 3 days on ${formatDate(booking.check_in_date)}. Your door PIN is ${doorPin(guest, booking) || 'provided at check-in'}. Access your guest portal at ${portalUrl}. Pool & Spa: Heated year-round. The pool and spa are controlled in the iAquaLink app. Step-by-step instructions are in the Pool & Spa tab of the guest portal.`
+    + (bridgeNotice ? ` ${bridgeNotice}` : '');
 
+  return { subject, html, text };
+}
+
+export async function sendWelcomeEmail({ guest, booking }) {
+  const { subject, html, text } = buildWelcomeEmail({ guest, booking });
   return sendEmail({ to: guest.email, from: FROM_WELCOME, subject, html, text });
 }
 
 // ════════════════════════════════════════════════════════
 // TEMPLATE 4 — Day Before Reminder
 // ════════════════════════════════════════════════════════
-export async function sendDayBeforeReminder({ guest, booking }) {
+export function buildDayBeforeReminder({ guest, booking }) {
   const subject = `See you tomorrow! — ${PROPERTY_NAME}`;
+  const bridgeNotice = lasOlasBridgeNoticeForStay(booking);
+  const bridgeNoticeHtml = lasOlasBridgeNoticeHtml(booking);
 
   const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>${emailStyles}</head>
 <body><div class="wrapper">
@@ -483,6 +496,8 @@ export async function sendDayBeforeReminder({ guest, booking }) {
       <tr><td class="check" style="color:#5B8DD9;">&rarr;</td><td><strong style="color:#F4F7FB;">Rideshare</strong> &mdash; Uber and Lyft both serve the area reliably</td></tr>
     </table>
 
+    ${bridgeNoticeHtml}
+
     <div style="text-align:center;margin:24px 0;">
       <a href="https://maps.google.com/?q=647+NE+16th+Terrace+Fort+Lauderdale+FL+33304" class="btn-outline">Get Directions</a>
       &nbsp;&nbsp;
@@ -499,8 +514,14 @@ export async function sendDayBeforeReminder({ guest, booking }) {
   </div>
 ${booking && booking.party_notice ? booking.party_notice : ''}</div></body></html>`;
 
-  const text = `See you tomorrow, ${guest.first_name}! Check-in is after 4:00 PM at ${PROPERTY_ADDRESS}, and check-out is ${formatDate(booking.check_out_date)} by 11:00 AM. Your door PIN is ${doorPin(guest, booking) || 'in your guest portal'}. Directions: https://maps.google.com/?q=647+NE+16th+Terrace+Fort+Lauderdale+FL`;
+  const text = `See you tomorrow, ${guest.first_name}! Check-in is after 4:00 PM at ${PROPERTY_ADDRESS}, and check-out is ${formatDate(booking.check_out_date)} by 11:00 AM. Your door PIN is ${doorPin(guest, booking) || 'in your guest portal'}. Directions: https://maps.google.com/?q=647+NE+16th+Terrace+Fort+Lauderdale+FL`
+    + (bridgeNotice ? ` ${bridgeNotice}` : '');
 
+  return { subject, html, text };
+}
+
+export async function sendDayBeforeReminder({ guest, booking }) {
+  const { subject, html, text } = buildDayBeforeReminder({ guest, booking });
   return sendEmail({ to: guest.email, from: FROM_WELCOME, subject, html, text });
 }
 
