@@ -47,6 +47,7 @@ const REQUIRED_PATHS = [
   'js/main.js',
   'js/consent.js',
   'js/admin-idle.js',
+  'js/stay-notices.js',
   'assets/logo.png',
 ];
 

@@ -36,6 +36,7 @@ test('public build copies guest pages and omits internal files', () => {
     'admin/login.html',
     'admin/dashboard.html',
     'js/main.js',
+    'js/stay-notices.js',
     'css/styles.css',
     'assets/logo.png',
   ]) {
